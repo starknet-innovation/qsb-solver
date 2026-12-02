@@ -1,4 +1,112 @@
-# Current TLS-fixed release
+# December 2 upstream rewrite and RunPod check
+
+On 1 December Fireblocks rewrote PQB's history to one commit, `e99da3d2…`. The `82c7cba`
+baseline named below is now on no upstream branch, though GitHub still served it by SHA on
+2 December. Every imported grinder file, and `LICENSE`, is byte-identical at `e99da3d`.
+Only `THIRD_PARTY_NOTICES.md` gained a row for a prebuilt checker we do not import. The
+v0.2.0 source, image and evidence below are therefore unaffected. On 2 December
+`vendor/pqb/provenance.json` and `research/pqb-ranked/source-lock.json` were re-pinned to
+`e99da3d`, with `comparisonBase` `82c7cba`. The vendored notices now carry upstream's new
+bytes. The compiled sources did not change, but the notices, provenance and lock are runtime
+inputs, so the next build is a new artifact identity, not v0.2.0. The published v0.1.0/v0.2.0
+descriptors, retained evidence and the `eccdd09` generator commit of the tested vectors are
+historical and stay as recorded. qsb-app's own `src/pqb-core/provenance.json` is a separate
+repository.
+
+Upstream's unmodified CUDA grinder at `e99da3d` was then built from source on 8 RTX 4090
+GPUs on RunPod. It passed upstream's exact known-answer self-test on every card and
+upstream's GPU tests on GPU 0 of each host (the US host's result is reported, not retained). Its stage rates averaged 0.99× upstream's published
+4090 figures (reported aggregates; per-sample receipts survive for the 2-GPU host only), with a 5–8%
+per-stage spread between hosts. Three builds of identical source gave three different binary hashes. See the
+[record](2026-12-02-runpod-upstream-verification.md). That run executed upstream's grinder,
+not this worker, and qualifies no artifact of ours.
+
+# November 18 PQB sm86 v0.2.0 release
+
+The CUDA baseline and its notices now come from Fireblocks PQB commit
+`82c7cba684899e5a069f5f1baf4931c59111d345`. On November 18 we compared the complete local
+Git trees against the previous import `eccdd09772edf14ab37fc63992b0626ad7ff2221`.
+The [import manifest](../../vendor/pqb/provenance.json) identifies the selected files.
+The arithmetic headers match the previous import. Upstream also added a Metal backend and
+a precompiled CUDA binary. This worker builds the reviewed CUDA source.
+
+The adapted round kernel now derives each prefix from its lexicographic rank on the GPU.
+The host supplies a base and count per batch and computes the expected number of subsets.
+The kernel and request parser accept a 21-byte gap after deletion, including the spacing
+used by upstream pick2. Upstream's appendable work queue and batch ledger remain available
+in the vendored baseline. The app-facing worker retains one assigned range per request,
+deterministic pinning, DER filtering, exact host recomputation for exceptional points and
+the `pqb-ranked-v2` partition. Hit-file errors fail the request before completion.
+
+Local verification used worker commit `4c3e8da59654b67acc001d8b9c4031946f01cca9` and
+Apple clang 21.0.0 on arm64. The ranked CPU-emulation binary had SHA-256
+`680cd4687b80f12a7bb82609f0bba760838e95ae00c37332adb245d8ec2afdfb`.
+The full Python suite ran 250 tests, with 249 passes and one Linux-only test skipped.
+The 21-byte spacing case compared the entire emitted hit set with the independent reference.
+The consumer check at qsb-app `d89fb64400a23042e1715b0313db4f2c91c56e91` matched 350
+ranges, accepted the three public stage fixtures, and passed 18 consumer tests.
+Contract SHA-256 was `eaae48fd867e9783c247e6bb9f33ba24011298d354d0a7d93e5f65904ce8ffb1`.
+All runs used local compute and created no cloud resources.
+
+The [hosted build](https://github.com/starknet-innovation/qsb-solver/actions/runs/44280016361)
+passed. Local verification bound the OCI archive, asset checksums and prospective image
+digest to the exact hosted workflow and source. The scan reported zero blocking findings
+and ten unfixed critical matches. The separate native gate adds the minimum-spacing case
+and prepares three interleaved baseline/candidate subrange pairs per stage.
+
+The approved 60-minute single-A10G session in Ireland received a definitive EC2 capacity
+rejection on its only launch request. No GPU was allocated. The compute estimate is $0;
+staging and API charges have not been reconciled to billing. Independent checks verified
+cleanup and the $10 reservation was released. The [qualification receipt](evidence/adoption-2026-11-18/qualification.json)
+records the exact image, binary and campaign identities. All release and measurement
+records below describe earlier artifacts.
+
+A separately authorized [London session](evidence/adoption-2026-11-18/london-session.json)
+used the same verified artifact and input bundle. EC2 rejected its single on-demand
+A10G launch for insufficient capacity. Independent checks confirmed cleanup and release
+of the fresh $10 reservation. No native work ran.
+
+### November 18 native qualification
+
+On a Northern Virginia `g5.2xlarge` with one A10G, the verified image passed all 14
+independent public cases before each full unit. These include the 21-byte gap.
+qsb-app at `d89fb644` replayed all three completed outputs and independently verified
+the single emitted candidate. The candidate was a partial match. The
+[consumer receipt](evidence/adoption-2026-11-18/virginia/consumer.json) binds the
+three stages to the original [native results](evidence/adoption-2026-11-18/virginia/native.json.gz).
+
+| Worker stage | Largest assigned range (trials) | Job seconds | Median paired process speedup |
+| --- | ---: | ---: | ---: |
+| Pinning | 1,209,600,000,000 | 491.19 | 1.000× |
+| Round 0 | 1,371,226,605,888 | 506.96 | 1.002× |
+| Round 1 | 978,095,986,624 | 491.75 | 1.012× |
+
+The speedups use separate matched subranges, with three interleaved pairs per stage
+on the same GPU in the candidate runtime. Each pair agreed on counts and emitted hits.
+The [sample summary](evidence/adoption-2026-11-18/virginia/matched-comparison.json)
+and [raw timing archive](evidence/adoption-2026-11-18/virginia/timing.tar.gz) retain
+all 18 samples. Subrange process timings include startup. The samples do not establish
+a reduction in complete-solve latency or cost.
+
+The [v0.2.0 prerelease](https://github.com/starknet-innovation/qsb-solver/releases/tag/pqb-aws-sm86-v0.2.0)
+publishes the signed qualification archive. The release tag resolves to the original solver source.
+An [independent readback](evidence/adoption-2026-11-18/virginia/publication-readback.json)
+verified all 30 registry blobs anonymously, the original provenance from GHCR and GitHub,
+and every release asset, including both parts of the signed archive. The installed S3
+client passed the 16 compromised-chain regressions. The [release scan](evidence/adoption-2026-11-18/virginia/release-scan.json)
+reported zero blocking findings. Its ten unfixed Critical package matches cover the
+compromised certificates (four), a Python TLS server callback (four) and a Cyrus SASL
+SRP server mechanism (two). The supported worker uses an outbound S3 client. It runs
+neither server. These findings remain disclosed for the shipped packages.
+
+The [qsb-app replay](evidence/adoption-2026-11-18/virginia/release-review-consumer.json)
+passed on consumer commit `5874874e`. [qsb-app PR #167](https://github.com/starknet-innovation/qsb-app/pull/167)
+enrolled the verbatim release descriptor in main at `72f7d67a`. A complete served solve on this digest remains
+unmeasured. The prior PQB release is `pqb-aws-sm86-v0.1.0`.
+The [campaign closeout](evidence/adoption-2026-11-18/virginia/campaign.json)
+covers the failed attempt, bundle permission correction, cost estimate and cleanup.
+
+# November 12 TLS-fixed release
 
 See the [TLS replacement assessment](2026-11-12-tls-replacement.md) and its checksummed
 [decision package](evidence/tls-replacement-2026-11-12/decision.json). The [published release](https://github.com/starknet-innovation/qsb-solver/releases/tag/pqb-aws-sm86-v0.1.0)

@@ -1,0 +1,6 @@
+combined 8x4090 mean (G trials/s), ratio to upstream 4090:
+ pin    5.908  x0.996  (EU 6.140 x1.035, US 5.830 x0.983)
+ round0 6.311  x0.991  (EU 6.663 x1.046, US 6.193 x0.972)
+ round1 4.630  x0.985  (EU 4.916 x1.046, US 4.534 x0.965)
+balance before 36.4308 after 32.7979 delta 3.6329
+est: US 37.2 min x 5.34 = 3.31; EU 13.8 min x 1.78 = 0.41

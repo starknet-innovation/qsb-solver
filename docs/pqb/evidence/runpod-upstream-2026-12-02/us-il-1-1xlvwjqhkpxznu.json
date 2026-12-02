@@ -1,0 +1,19 @@
+{"pod": "1xlvwjqhkpxznu", "dc": "US-IL-1", "gpus": 6, "driver": "595.112.07", "max_sm_clock_mhz": 3105, "power_limit_w": 450,
+ "pqb_commit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d", "nvcc": "12.6.85", "build_s": 963,
+ "grind_sha256": "692cfba160a070679f271caaccd30963611c95194947faf0b4881e6b750e11e2",
+ "grind_cu_sha256": "06ef837013dad6e3d6dce0e5368d8e20209041ec58dbc99ceeb6e521040bc865",
+ "common_cuh_sha256": "0cdfc8649cdbe100e0ea200b107afb7dcda7ea560ef785da74f8df04537d6a56",
+ "ptx_field_cuh_sha256": "0c32f347784aec4c353288f0fa9ab293cb99e21051758aa719d25cafe06bd2ff",
+ "prebuilt_bin_sha256": "c557f7ebb174c0c3a16c4a4acab29b222642bd22b787ed745607a624262b6846",
+ "kat": {"ok": true, "error": null, "problems": 2, "known_hits": [192, 47], "tracks": ["round0", "round1"], "gate_bits": 8, "seconds": 7.0},
+ "kat_raw_sha256": "fce3bc2aa08ef90d8a7325f6ce1f02e1bc5caa4f39d26fb1c453fe0f20c18db4",
+ "driver_errors": [],
+ "summary_per_track_18_samples_each": {
+  "pin":    {"mean_G": 5.8302, "min_G": 5.7283, "max_G": 5.9298, "vs_upstream_4090": 0.9832, "hits": 267478, "expected": 267264.6, "z": 0.41, "verified": 7200, "verify_errors": 0, "rc": [0], "lost": 0},
+  "round0": {"mean_G": 6.1933, "min_G": 5.9649, "max_G": 6.3639, "vs_upstream_4090": 0.9723, "hits": 283879, "expected": 284152.9, "z": -0.51, "verified": 7200, "verify_errors": 0, "rc": [0], "lost": 0},
+  "round1": {"mean_G": 4.5340, "min_G": 4.4129, "max_G": 4.6364, "vs_upstream_4090": 0.9647, "hits": 207018, "expected": 207699.7, "z": -1.50, "verified": 7200, "verify_errors": 0, "rc": [0], "lost": 0}},
+ "per_gpu_mean_G": {
+  "0": {"pin": 5.888, "round0": 6.288, "round1": 4.584}, "1": {"pin": 5.806, "round0": 6.123, "round1": 4.456},
+  "2": {"pin": 5.807, "round0": 6.119, "round1": 4.508}, "3": {"pin": 5.885, "round0": 6.240, "round1": 4.617},
+  "4": {"pin": 5.790, "round0": 6.201, "round1": 4.497}, "5": {"pin": 5.804, "round0": 6.190, "round1": 4.543}},
+ "note": "Per-sample rows retained on the pod in out/results.json until deletion; this file keeps the aggregates read from it."}

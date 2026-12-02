@@ -83,6 +83,7 @@ artifact-specific applicability assessment.
 - [PQB full-unit validation](pqb/2026-11-11-full-unit-validation.md): all three largest native units, with exact source identities and retained receipts.
 - [PQB supplemental validation](pqb/2026-11-11-correctness-consumer-validation.md): 13 native correctness cases, pinned consumer CPU compatibility, PQB image scan and verified cleanup.
 - [Complete public PQB transport solve](pqb/2026-11-11-public-transport-solve.md): three production-predicate stages through actual consumer Batch/S3 modules, independent CPU/native libsecp256k1 checks, cost accounting and verified cleanup; that older runtime retains its original identity.
+- [Upstream PQB on 8× RTX 4090, 2 December](pqb/2026-12-02-runpod-upstream-verification.md): upstream `e99da3d` (history rewritten; grinder bytes unchanged) built from source on RunPod, exact self-tests on every card, rates 0.99× upstream's 4090 figures, verified cleanup. Upstream code only, not our worker.
 - [Licensing](../LICENSES.md): upstream notices and redistribution scope.
 
 ## Historical records

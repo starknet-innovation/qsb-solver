@@ -35,7 +35,7 @@ class SourceTests(unittest.TestCase):
     def test_pqb_import(self):
         base=ROOT/'vendor/pqb'
         p=json.loads((base/'provenance.json').read_text())
-        self.assertEqual(p['commit'],'eccdd09772edf14ab37fc63992b0626ad7ff2221')
+        self.assertEqual(p['commit'],'e99da3d2ed5d7e248bfdadb6f935ca837214572d')
         actual={str(x.relative_to(base)) for x in base.rglob('*') if x.is_file() and x.name!='provenance.json'}
         self.assertEqual(actual,set(p['files']))
         for n,h in p['files'].items(): self.assertEqual(hashlib.sha256((base/n).read_bytes()).hexdigest(),h,n)
@@ -44,6 +44,7 @@ class SourceTests(unittest.TestCase):
         p=json.loads((ROOT/'vendor/pqb/provenance.json').read_text())
         self.assertEqual(lock['status'],'HOLD')
         self.assertEqual(lock['upstream']['commit'],p['commit'])
+        self.assertEqual(lock['upstream']['comparisonBase'],p['comparisonBase'])
         self.assertEqual(lock['upstream']['adaptedFromSha256'],p['files']['grinder/grind.cu'])
         for n,h in lock['sources'].items(): self.assertEqual(hashlib.sha256((ROOT/n).read_bytes()).hexdigest(),h,n)
         # the adaptation is a different file from upstream and says so; the headers are upstream's
