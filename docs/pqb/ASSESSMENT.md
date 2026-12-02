@@ -1,3 +1,26 @@
+# December 2 upstream rewrite and RunPod check
+
+On 1 December Fireblocks rewrote PQB's history to one commit, `e99da3d2…`. The `82c7cba`
+baseline named below is now on no upstream branch, though GitHub still served it by SHA on
+2 December. Every imported grinder file, and `LICENSE`, is byte-identical at `e99da3d`.
+Only `THIRD_PARTY_NOTICES.md` gained a row for a prebuilt checker we do not import. The
+v0.2.0 source, image and evidence below are therefore unaffected. On 2 December
+`vendor/pqb/provenance.json` and `research/pqb-ranked/source-lock.json` were re-pinned to
+`e99da3d`, with `comparisonBase` `82c7cba`. The vendored notices now carry upstream's new
+bytes. The compiled sources did not change, but the notices, provenance and lock are runtime
+inputs, so the next build is a new artifact identity, not v0.2.0. The published v0.1.0/v0.2.0
+descriptors, retained evidence and the `eccdd09` generator commit of the tested vectors are
+historical and stay as recorded. qsb-app's own `src/pqb-core/provenance.json` is a separate
+repository.
+
+Upstream's unmodified CUDA grinder at `e99da3d` was then built from source on 8 RTX 4090
+GPUs on RunPod. It passed upstream's exact known-answer self-test on every card and
+upstream's GPU tests on GPU 0 of each host (the US host's result is reported, not retained). Its stage rates averaged 0.99× upstream's published
+4090 figures (reported aggregates; per-sample receipts survive for the 2-GPU host only), with a 5–8%
+per-stage spread between hosts. Three builds of identical source gave three different binary hashes. See the
+[record](2026-12-02-runpod-upstream-verification.md). That run executed upstream's grinder,
+not this worker, and qualifies no artifact of ours.
+
 # November 18 PQB sm86 v0.2.0 release
 
 The CUDA baseline and its notices now come from Fireblocks PQB commit

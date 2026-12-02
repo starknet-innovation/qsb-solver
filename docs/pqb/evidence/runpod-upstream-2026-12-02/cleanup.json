@@ -1,0 +1,21 @@
+{
+ "provider": "RunPod (Secure Cloud), via the official runpod@runpod 2.4.2 Claude Code plugin MCP, OAuth sign-in",
+ "authorization": "user, in chat on 2026-12-02: as many RTX 4090 as possible, cap $10",
+ "cap_usd": 10,
+ "hard_deadline_utc": "2026-12-02T06:41:34Z",
+ "pods": [
+  {"id": "1xlvwjqhkpxznu", "name": "pqb-verify-4090x6", "dc": "US-IL-1", "gpus": 6, "usd_per_h": 5.34,
+   "created": "2026-12-02T05:21:34.222Z", "delete_status": 204, "deleted_about": "2026-12-02T05:58:45Z",
+   "get_pod_after_delete": 404},
+  {"id": "px3ifsn5z78qbh", "name": "pqb-verify-4090x2", "dc": "EU-RO-1", "gpus": 2, "usd_per_h": 1.78,
+   "created": "2026-12-02T05:21:35.641Z", "delete_status": 204, "deleted_about": "2026-12-02T05:35:20Z",
+   "get_pod_after_delete": 404}
+ ],
+ "list_pods_after_cleanup": [],
+ "no_volumes_templates_or_other_resources_created": true,
+ "balance_usd_before": 36.4308159611,
+ "balance_usd_after": 32.7978977832,
+ "balance_delta_usd": 3.6329,
+ "estimate_from_list_price_and_lifetimes_usd": 3.72,
+ "note": "Balance reads are the provider's prepaid balance, not an invoice. Pod-local evidence (per-sample results.json, logs, hit files) was deleted with the pods; the aggregates and per-sample rows read before deletion are in the two pod JSON files here."
+}

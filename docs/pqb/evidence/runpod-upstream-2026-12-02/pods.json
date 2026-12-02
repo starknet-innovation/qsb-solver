@@ -1,0 +1,3 @@
+{"cap_usd": 10, "hourly_usd": 7.12, "deadline_utc": "2026-12-02T06:41:34Z",
+ "pods": [{"id": "1xlvwjqhkpxznu", "name": "pqb-verify-4090x6", "dc": "US-IL-1", "gpus": 6, "usd_h": 5.34, "created": "2026-12-02T05:21:34.222Z"},
+          {"id": "px3ifsn5z78qbh", "name": "pqb-verify-4090x2", "dc": "EU-RO-1", "gpus": 2, "usd_h": 1.78, "created": "2026-12-02T05:21:35.641Z"}]}
