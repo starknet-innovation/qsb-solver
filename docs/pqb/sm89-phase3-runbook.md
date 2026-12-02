@@ -224,6 +224,11 @@ L=~/qsb-private/runpod-ledger/sm89-phase3
 CAP=~/qsb-private/runpod-captures/sm89-phase3-$DATE && mkdir -p $CAP
 C=ops/runpod-pqb-qualify/controller.py
 export RUNPOD_API_KEY=...            # this shell only
+# The launch and the deadline watcher must run reviewed code: a clean checkout of the reviewed
+# main commit, with the controller byte-identical to that commit. Any failure here: stop.
+git fetch -q origin && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" \
+  && test -z "$(git status --porcelain)" && git show HEAD:$C | cmp -s - $C \
+  || { echo 'controller checkout is not clean origin/main: stop' >&2; false; }
 git rev-parse HEAD > $CAP/controller-commit.txt; shasum -a 256 $C >> $CAP/controller-commit.txt
 ```
 
@@ -245,14 +250,22 @@ nohup caffeinate -i python3 $C watch --ledger $L --launch-id $ID > "$L/$ID.watch
 #   starting the watcher right after reserve is allowed (CONTROLLER.md): it deletes by exact name at the deadline
 ```
 
-Before the create, check that the RunPod MCP session acts in the **same account** as
-`RUNPOD_API_KEY`. The hosted MCP uses the account or team profile chosen at sign-in, which can
-differ from the key's; a pod created elsewhere would be invisible to `attach` and the watcher (empty
-listings and 404s, CONTROLLER.md "Account and key binding") and would bill past the deadline.
-MCP `get-account` → its `id` must equal the account id `reserve` printed (and `accountId` in
-`$L/$ID.json`). Save the response in `$CAP`. If they differ: **do not create**; run
-`python3 $C delete --ledger $L --launch-id $ID` (no pod exists, so it records `absent`), fix the
-MCP sign-in, and start again with a new launch id.
+The pod must be created **with the same key** as the controller's. An OAuth MCP session acts in
+the account or team profile chosen at sign-in, and `/v2/account` names only the owner, so an
+account-id comparison cannot tell two teams of one owner apart; a pod created in another team is
+invisible to `attach` and the watcher (empty listings and 404s, CONTROLLER.md "Account and key
+binding") and would bill past the deadline. So, for this launch:
+- connect the RunPod MCP server with the key as a bearer header, not OAuth (runpod-mcp README,
+  "Connect to the hosted server": `--header "Authorization: Bearer $RUNPOD_API_KEY"`), in the
+  same shell that exported `RUNPOD_API_KEY`;
+- MCP `get-account` → its `id` must equal the account id `reserve` printed (and `accountId` in
+  `$L/$ID.json`); save the response in `$CAP`.
+
+If either fails: **do not create**; run `python3 $C delete --ledger $L --launch-id $ID` (no pod
+exists, so it records `absent`), fix the connection, and start again with a new launch id. After
+the create, `attach` reads the pod with the controller's key: a 404 there means the pod is not
+where the controller can see it. Then delete it at once with MCP `delete-pod` on the returned id,
+confirm with `get-pod` (404) and `list-pods`, and record that in `$CAP`.
 
 4c. `create-pod` (MCP). Call `describe-tool` for `create-pod` first and fill the body from that
 schema; the committed tools do not define this body (see Gaps). Required content:
@@ -288,7 +301,9 @@ reaches only pods in the MCP session's own account (checked in 4b).
 container starts: retry the *read* calls below every ~10 s. Never pass `env`.
 
 5a. Readiness (read-only): `{"command": ["nvidia-smi", "--query-gpu=name,compute_cap,driver_version", "--format=csv"], "timeoutSeconds": 20}` → expect `NVIDIA GeForce RTX 4090, 8.9`, driver ≥ 570.
-Also `{"command": ["sh", "-c", "command -v setsid; python3 -V; ls /opt/qsb-pqb"]}`.
+Also `{"command": ["sh", "-c", "command -v setsid && python3 -V && ls /opt/qsb-pqb"]}`: it must
+exit 0. A non-zero exit (no `setsid`, no Python or no worker) means the runner cannot be started
+as below: stop (section 9) before fetching anything.
 
 5b. Bootstrap `fetch_inputs.py`, checked against `F` before it is saved (no shell needed):
 
@@ -315,7 +330,7 @@ SIGTERM handlers that turn either signal into a failed run (`run_in_pod.py:498-5
 alone does not protect it; `setsid` puts it outside the `exec-pod` session:
 
 ```json
-{"command": ["sh", "-c", "chmod 0755 /root/qsb/inputs/baseline/grind && setsid nohup python3 -I /root/qsb/tools/run_in_pod.py --fetch-receipt /root/qsb/fetch-receipt.json --plan-sha256 P --source-commit A --inputs /root/qsb/inputs --baseline /root/qsb/inputs/baseline/grind --baseline-sha256 c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07 --deadline DEADLINE --image-ref ghcr.io/starknet-innovation/qsb-solver@sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad --cuda-arch 89 /root/result > /root/run.log 2>&1 < /dev/null & echo started"], "timeoutSeconds": 10}
+{"command": ["sh", "-c", "chmod 0755 /root/qsb/inputs/baseline/grind && setsid nohup python3 -I /root/qsb/tools/run_in_pod.py --fetch-receipt /root/qsb/fetch-receipt.json --plan-sha256 P --source-commit A --inputs /root/qsb/inputs --baseline /root/qsb/inputs/baseline/grind --baseline-sha256 c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07 --deadline DEADLINE --image-ref ghcr.io/starknet-innovation/qsb-solver@sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad --cuda-arch 89 /root/result > /root/run.log 2>&1 < /dev/null & pid=$!; sleep 3; if kill -0 $pid 2>/dev/null && tr '\\0' '\\n' < /proc/$pid/cmdline | grep -q '/tools/run_in_pod.py$'; then echo started $pid; else echo 'runner is not running' >&2; cat /root/run.log >&2; exit 1; fi"], "timeoutSeconds": 15}
 ```
 
 `--deadline` is the same `DEADLINE` epoch as the controller's. `--collect-margin` is left at its

@@ -255,12 +255,14 @@ Record: [`docs/pqb/evidence/sm89-phase2-2026-12-02/`](../../docs/pqb/evidence/sm
 | `--network none` | Network available | Used only to fetch the committed inputs by commit and hash; credential-like variables removed from children |
 | Controller from a clean checkout of the reviewed commit | No Git; controller fetched over HTTPS | Runner refuses unless its own file is the fetched, plan-hashed `tools/run_in_pod.py` at `--source-commit` |
 | Read-only root, dropped capabilities | Writable root | Fetched tree, worker files and baseline hashed before and after |
-| Image from an attested OCI archive | Pulled from a registry by digest | Digest recorded and compared with `oci-identity.json`; installed files checked against `binding.json` |
+| Image from an attested OCI archive | Pulled from a registry by digest | `--image-ref` must equal `oci-identity.json`'s digest (enforced); the controller fails `attach` unless RunPod reports that image; installed files checked against `binding.json` |
 | Committed AWS controller collection | Chunked `exec-pod` | Chunk, archive and `SHA256SUMS` hashes |
 | Dedicated EC2 host | Shared provider host | GPU UUID, driver, VBIOS, clocks and power limit recorded |
 
-`imageDigestMatchesGateIdentity` is recorded, not enforced: a registry push may re-encode the
-manifest. Reviewers decide whether a mismatch is acceptable.
+`imageDigestMatchesGateIdentity` is enforced: the environment step fails unless `--image-ref`'s
+digest equals the gate `oci-identity.json` digest. The validation push copies the archive with
+`--preserve-digests` and checks the registry digest, so a re-encoded manifest fails before any
+pod exists.
 
 ## Tests
 
