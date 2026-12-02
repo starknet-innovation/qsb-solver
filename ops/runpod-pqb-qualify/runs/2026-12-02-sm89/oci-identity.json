@@ -1,0 +1,7 @@
+{
+  "format": "qsb-pqb-oci-identity-v1",
+  "status": "HOLD",
+  "imageDigest": "sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad",
+  "platformDigest": "sha256:5b13e9de6fc241cfa092825656293b2280fc448e31c880c01b30ec69a1e6e522",
+  "configDigest": "sha256:de53d543e7c5217732601793058c5dbd64616776321a2bffb533b3a2a068a8f7"
+}
