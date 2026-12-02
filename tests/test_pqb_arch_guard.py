@@ -142,10 +142,14 @@ class ArchitectureGuardTest(unittest.TestCase):
             self.assertFalse(self.grind_started())
 
     def test_retained_v0_2_0_bindings_name_sm86(self):
-        bindings = sorted((ROOT / 'docs/pqb/evidence').glob('**/binding.json'))
-        self.assertTrue(bindings)
+        # Every retained binding names the architecture of its own evidence set: the sm89
+        # candidate's under docs/pqb/evidence/sm89-*, the v0.2.0 (sm86) ones everywhere else.
+        root = ROOT / 'docs/pqb/evidence'
+        bindings = sorted(root.glob('**/binding.json'))
+        self.assertTrue(any(not p.relative_to(root).parts[0].startswith('sm89-') for p in bindings))
         for path in bindings:
-            self.assertEqual(json.loads(path.read_text())['cudaArchitecture'], '86', path)
+            expected = '89' if path.relative_to(root).parts[0].startswith('sm89-') else '86'
+            self.assertEqual(json.loads(path.read_text())['cudaArchitecture'], expected, path)
 
 
 if __name__ == '__main__':
