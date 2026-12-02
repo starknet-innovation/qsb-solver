@@ -1,0 +1,86 @@
+{
+  "format": "qsb-pqb-runpod-consumer-v1",
+  "status": "passed",
+  "consumerCommit": "766b28a1aac683e58a79883170d56b6c5cee8ee1",
+  "consumerTree": "a6f7001a115fcf93694ed4763d780c3371d4244b",
+  "resultSha256SumsSha256": "5aef88cafc21c960b0025af230c1497a547aafa204bf884c49fc3822c4bd784d",
+  "proposalSha256": "4d8c248c28703aae2a17f2bd06e34abee12f67a2f76c4b80dbbec11a34e000ea",
+  "harnessSha256": "1203e7b5e107dcfe908fe5274d65b6ee796b3d40825b4c8764d73edb271b2a32",
+  "typescriptSha256": "b0ed466d12f1df363863814c480c63842b116a37216dc1bbb3fc5997a08e9e94",
+  "nativeGateSha256": "1d698acc539ca41929dfc7a68cde37a71fa26eb33bc692e360c6d8c40198495f",
+  "nativeGateCommit": "3d053a493e4b545fbdef074ead2fa880ea5efa18",
+  "runnerSourceCommit": "3d053a493e4b545fbdef074ead2fa880ea5efa18",
+  "runnerControllerSha256": "8bf62615768c1b43052d40cd58770b78825e9057787ee4f41c11dbd10bac463b",
+  "imageRef": "ghcr.io/starknet-innovation/qsb-solver@sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad",
+  "gpu": {
+    "cudaArchitecture": "89",
+    "device": "RTX 4090",
+    "gpuName": "NVIDIA GeForce RTX 4090",
+    "gpuUuid": "GPU-00000000-0000-0000-0000-000000000000",
+    "driver": "570.00"
+  },
+  "buildMetadataSha256": {
+    "SHA256SUMS": "7fe44f3a96173ca8775976ac606c7904c24e7e89d0a21be973f08f1b66d52221",
+    "oci-identity.json": "7fc6d23a77d5c29d4f449562bbe8320f44d4a5e70e56349471497ea6f4dddf2a",
+    "image-config.json": "de53d543e7c5217732601793058c5dbd64616776321a2bffb533b3a2a068a8f7",
+    "binding.json": "1edbbac9d62180cef08eaf15355d081351d0416d14e2db27fb51760f5b292d0c",
+    "build-receipt.json": "2cadb44720347d1c2c8d09454d5d079ba27f6a0daa2d9f59e5d867f6c1c63a2a"
+  },
+  "consumerLockSha256": "ece72016e7bd89a4b0b639ef4fe3b567446d3538457d49d0acb01fe500dc29fb",
+  "runtimeLimits": [
+    "Image config bound to the build artifact only; a pod cannot inspect the pulled image",
+    "Image reference checked by the runner against the gate identity, not by docker inspect"
+  ],
+  "schema": 3,
+  "stages": [
+    {
+      "stage": "pinning",
+      "attempt": 0,
+      "candidates": 0,
+      "consumerChecks": {
+        "checked": 0,
+        "fullSolutions": 0,
+        "canonicalRechecks": 0,
+        "bestIsFull": false,
+        "bestDerBytes": 0
+      },
+      "workerSeconds": 491.160165514,
+      "jobSeconds": 491.19117056000005
+    },
+    {
+      "stage": "round0",
+      "attempt": 0,
+      "candidates": 0,
+      "consumerChecks": {
+        "checked": 0,
+        "fullSolutions": 0,
+        "canonicalRechecks": 0,
+        "bestIsFull": false,
+        "bestDerBytes": 0
+      },
+      "workerSeconds": 506.93364889199995,
+      "jobSeconds": 506.9584900630001
+    },
+    {
+      "stage": "round1",
+      "attempt": 0,
+      "candidates": 1,
+      "consumerChecks": {
+        "checked": 1,
+        "fullSolutions": 0,
+        "canonicalRechecks": 1,
+        "bestIsFull": false,
+        "bestDerBytes": 3
+      },
+      "workerSeconds": 491.71367822,
+      "jobSeconds": 491.75453413900004
+    }
+  ],
+  "enrolled": false,
+  "publicationVerified": false,
+  "scope": "Fresh exact-image native envelopes and CPU cryptographic checks",
+  "limits": [
+    "No new complete solve, served Step Functions, wallet, consensus, miner or broadcast test",
+    "Six-sigma gate sanity checked separately; served consumer only enforces accounting bounds"
+  ]
+}

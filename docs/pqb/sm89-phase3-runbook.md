@@ -419,9 +419,25 @@ Local, no cloud. On the reassembled `$CAP/result`:
 | Reverify | `reverify.json` | `workerUnchanged` and `baselineUnchanged` true |
 | Cleanup | §7 receipts | `reconcile` exit 0, `get-pod` 404 |
 
-Consumer replay (authorization 3): qsb-app's CPU verifier, at the pinned unmerged replay-branch
-commit that adds `e62f9fb…` to `PICK2_KERNELS`, replays all three unit outputs and re-derives every
-emitted candidate, as `consumer.json` did on 18 November. Record the qsb-app commit and command.
+Consumer replay: qsb-app's CPU verifier replays all three unit outputs and re-derives every
+emitted candidate, as `consumer.json` did on 18 November. qsb-app needs no change for this:
+`checkedOutput` binds outputs to the descriptor's `kernelCommit` (draft PR
+starknet-innovation/qsb-app#175 tests it). Run it with `scripts/check_pqb_runpod.py`, the RunPod
+variant of `check_pqb_final.py`, on a clean qsb-app checkout pinned to a recorded commit, with the
+receipts outside both checkouts:
+
+```sh
+python3 scripts/check_pqb_runpod.py proposal --commit e62f9fb9b813031e5fac78ae82195e234cc3ba90 \
+    --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified $WORK/proposal.json
+git show A:ops/runpod-pqb-qualify/runs/2026-12-02-sm89/gate-SHA256SUMS > $WORK/gate-SHA256SUMS
+python3 scripts/check_pqb_runpod.py check $APP $APP_COMMIT $CAP/result "$(shasum -a 256 $CAP/result/SHA256SUMS | cut -d' ' -f1)" \
+    $WORK/proposal.json $WORK/consumer --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified \
+    --native-gate-checksums $WORK/gate-SHA256SUMS --native-gate-commit A
+```
+
+Compare the `SHA256SUMS` hash with the one `reassemble.py` verified. A local dry run on relabelled
+18 November outputs is in [`sm89-phase4-replay-dryrun-2026-12-02`](evidence/sm89-phase4-replay-dryrun-2026-12-02/README.md).
+Record the qsb-app commit, the command and `consumer/result.json`.
 
 Pass criteria (plan, unchanged): all 14 gate cases exact before each unit and three complete
 units with no failure, lost batch or deadline miss; qsb-app replays and verifies every output; the

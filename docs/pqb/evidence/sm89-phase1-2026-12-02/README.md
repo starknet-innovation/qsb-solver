@@ -18,6 +18,12 @@ Copied unchanged from the run's artifacts: `qualified/` (subset of `pqb-qualifie
 artifact's full `SHA256SUMS`; the OCI archive, scan, licenses and package list stay in the
 artifact) and `validation-push/` (all of `pqb-validation-push-sm89`).
 
+`qualified/image-config.json` was added on 2 December for the Phase 4 replay. It came from the
+registry with `crane config` on the platform manifest `sha256:5b13e9de…` rather than from the
+2.2 GB artifact zip. The config is content-addressed: its SHA-256 `de53d543…` equals both
+`configDigest` in `oci-identity.json` and the `image-config.json` entry in the artifact's
+`SHA256SUMS`, so the bytes are the same.
+
 Checks made locally on 2 December 2026, after the run:
 - both artifacts' `SHA256SUMS` verified;
 - `crane manifest` of the image by digest hashes to `745f28e0…`, and `crane digest` of the

@@ -1,0 +1,23 @@
+{
+ "format": "qsb-pqb-final-descriptor-proposal-v1",
+ "status": "HOLD",
+ "solver": {
+  "schemaVersion": 3,
+  "id": "pqb-ranked-v2-e62f9fb9b813-745f28e0a189",
+  "protocol": "pqb-v1",
+  "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+  "searchVersion": "pqb-ranked-v2",
+  "searchContract": "5217daa6415b83dcce2d85159130df4994ab0e9bb67910c7bdf00e5804f4ee71",
+  "solverRepository": "https://github.com/starknet-innovation/qsb-solver",
+  "solverCommit": "e62f9fb9b813031e5fac78ae82195e234cc3ba90",
+  "kernelCommit": "e62f9fb9b813031e5fac78ae82195e234cc3ba90",
+  "image": "ghcr.io/starknet-innovation/qsb-solver@sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad"
+ },
+ "cudaArchitecture": "89",
+ "binarySha256": "f66c5244c161920efc71e38ea39069548853a02d1845774890b2e6a419a7e393",
+ "buildArtifactsSha256Sums": "7fe44f3a96173ca8775976ac606c7904c24e7e89d0a21be973f08f1b66d52221",
+ "imageReferenceStatus": "validation-only",
+ "publicationVerified": false,
+ "enrollmentApproved": false,
+ "qualification": "pending"
+}
