@@ -452,7 +452,9 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
 | No stock / price above what the $5 cap allows | Stop before `reserve`. Nothing to clean. |
 | `reserve` refuses (exit 2) | Nothing changed; fix the cause (name exists, cap, deadline). Do not create. |
 | `create-pod` errors, times out or is unclear | `unknown`; **never retry**. `reconcile` (exit 3 = pending; rerun at/after `DEADLINE` until 0). A second attempt needs a new launch id and name, fits the same $5 ledger only if the cap still allows it, and needs the operator's explicit decision under authorization 4. |
-| `attach` refuses | Nothing attached; the watcher still deletes by exact name at the deadline. Check the id with `get-pod`; if it is right but misnamed, delete it in the console, then `reconcile`. |
+| `attach` exits 1 with `IMAGE MISMATCH` | The pod **is** attached (`launched`). Run nothing in it: `python3 $C delete --ledger $L --launch-id $ID` now, then `reconcile` to exit 0. |
+| `attach` refuses (exit 2): pod not found (404) or not readable with the controller's key | Nothing attached, and the controller cannot see this pod, so its watcher will not delete it. Delete it **now** through the same MCP session that created it (`delete-pod` on the returned id), confirm with MCP `get-pod` (404) and `list-pods`, record both in `$CAP`, then `python3 $C reconcile`. Do not wait for the deadline. |
+| `attach` refuses (exit 2): pod readable but named differently | Nothing attached; a pod with the reserved name, if any, is still deleted by exact name. Check the id with MCP `get-pod`; delete the misnamed pod now through MCP and confirm (404, `list-pods`), then `reconcile`. |
 | Pod not ready, bootstrap or fetch fails, or runner cannot start by `DEADLINE − 4,460` | `delete`, `reconcile` to 0. Retain outputs and `fetch.log`. No restart with a longer deadline. |
 | Runner exit 2 (no marker) | Capture `/root/run.log` via `exec-pod`, then `delete`, `reconcile`. |
 | Runner exit 1 | Still collect (§6): failed runs keep their receipts. Then delete, reconcile. Report the failed step. |
