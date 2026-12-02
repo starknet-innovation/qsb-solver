@@ -129,6 +129,8 @@ def reassemble(texts, out, archive_sha256=None):
     try:
         result = json.loads((out / 'result.json').read_text())
     except (OSError, ValueError):
+        # result.json is a summary only: the hashes above are the verdict. A missing or unreadable
+        # one is reported as resultStatus None, never as a pass.
         pass
     return dict(archive=str(kept), archiveSha256=digest, archiveBytes=len(raw), files=files,
                 resultStatus=result.get('status'), failedSteps=result.get('failedSteps'), notRun=result.get('notRun'))
