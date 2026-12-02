@@ -11,7 +11,20 @@ def module(name, path):
     return value
 check = module('candidate_range', 'worker/promotion/validation/candidate_range.py')
 ranges = module('search_ranges', 'worker/search_ranges.py')
-audit = module('edge_audit', 'worker/promotion/validation/run_edge_audit.py')
+
+
+def unrank(rank):
+    out = []
+    lo = 0
+    for k in range(9, 0, -1):
+        for v in range(lo, 150):
+            n = math.comb(149 - v, k - 1)
+            if rank < n:
+                out.append(v)
+                lo = v + 1
+                break
+            rank -= n
+    return out
 
 
 class Membership(unittest.TestCase):
@@ -21,7 +34,7 @@ class Membership(unittest.TestCase):
         ranks += [r for a in range((total+ranges.CHUNK-1)//ranges.CHUNK)
                   for r in (a*ranges.CHUNK,min(total-1,(a+1)*ranges.CHUNK-1))]
         for rank in ranks:
-            indices = audit.unrank(rank)
+            indices = unrank(rank)
             self.assertEqual(check.subset_rank(indices),rank)
             line = 'indices=' + ','.join(map(str,indices)) + '\n'
             self.assertEqual(check.validate_candidates_in_range('round1',[line],ranges.work_range('round1',rank//ranges.CHUNK)),1)

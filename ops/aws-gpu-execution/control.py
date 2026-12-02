@@ -13,9 +13,9 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT/'ops/aws-gpu-benchmark'))
+OPS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(OPS_DIR))
 from launch import boot_script
-sys.path.append(str(Path(__file__).resolve().parent))
 from operator_config import load_config, expected_account
 from source_identity import pushed_commit
 from cleanup_lookup import function_exists
@@ -136,7 +136,7 @@ def main():
            'instanceType':args.instance_type or 'g5.xlarge','sessionMinutes':args.session_minutes or 25,
            'autoDefaultSubnet':args.auto_default_subnet}
         path.parent.mkdir(parents=True,exist_ok=True);save(path,s)
-        role(name+'-host','ec2.amazonaws.com',(ROOT/'ops/aws-gpu-benchmark/instance-policy.json').read_text())
+        role(name+'-host','ec2.amazonaws.com',(OPS_DIR/'instance-policy.json').read_text())
         aws('iam','create-instance-profile',InstanceProfileName=name)
         aws('iam','add-role-to-instance-profile',InstanceProfileName=name,RoleName=name+'-host')
         s['securityGroup']=aws('ec2','create-security-group',GroupName=name,Description='Isolated QSB benchmark; no inbound',VpcId=VPC)['GroupId'];save(path,s)

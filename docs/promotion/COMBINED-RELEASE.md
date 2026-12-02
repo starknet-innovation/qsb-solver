@@ -1,6 +1,6 @@
 # Publishing the tested combined image
 
-Status: **published on 26 September 2026; descriptor enrollment verified 1 October**. See [verified status](../README.md) and [the publication record](2026-09-26-publication.md). Live deployment was not verified by this audit. The preparation commands below are retained for provenance review, not instructions to republish this release.
+Status: **published on 26 September 2026; descriptor enrollment verified 1 October**. See [verified status](../README.md) and [the publication record](archive/2026-09-26-publication.md). Live deployment was not verified by this audit. The preparation commands below are retained for provenance review, not instructions to republish this release.
 
 An `aws-v*` tag triggers `release.yml`, which compiles the historical
 solver. It must not be used to claim publication of the optimized candidate.
@@ -116,7 +116,7 @@ check in a local Linux/amd64 container without network access or GPU. The extrac
 proposal exactly matched the source-bound proposal accepted by the app
 consumer under review at that time. A real wrong-candidate-tag attempt failed attestation before extraction.
 A post-check showed no extraction containers remaining. The
-[preparation receipt](2026-09-25-preparation.json) records artifact hashes.
+[preparation receipt](archive/2026-09-25-preparation.json) records artifact hashes.
 
 The initial command combined two mutually exclusive GitHub CLI flags and failed
 before Docker. The executed correction uses exact certificate identity, source

@@ -21,6 +21,6 @@ This standalone image remains HOLD and subset-only. The [published combined imag
 
 The optimized source retains Apache-2.0 in research/optimized-subset/LICENSE.
 
-The migration regenerated source-lock.json for the actual imported sources; historical-source-lock.json preserves the previous stale lock, which differs in pair_shared.cuh and tree.cu. New hashes do not retroactively validate the changed code.
+The migration regenerated `source-lock.json` for the actual imported sources (the previous stale lock is preserved in Git history). New hashes do not retroactively validate the changed code.
 
 The `aws-v*` release workflow builds the historical worker. Combined candidates use a separate workflow and descriptor publication path; see [the publication guide](../../docs/promotion/COMBINED-RELEASE.md). A new standalone build is not automatically released or enrolled.
