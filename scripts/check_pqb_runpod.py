@@ -63,6 +63,12 @@ from check_pqb_final import STAGES, TS, reviewed_gate, unique
 RUNNER_FORMAT = 'qsb-pqb-runpod-qualification-v1'          # run_in_pod.FORMAT
 RUNNER_STEPS = ('environment', 'gate', 'units', 'comparison', 'reverify')
 NATIVE_DEVICES = {'86': 'A10G', '89': 'RTX 4090'}           # run_in_pod / run_full_unit NATIVE_DEVICES
+# The exact model each architecture is qualified on. NATIVE_DEVICES is a substring the runner uses;
+# here the full name must match, so e.g. an `RTX 4090 D` is not credited as the planned RTX 4090.
+GPU_MODELS = {'86': 'NVIDIA A10G', '89': 'NVIDIA GeForce RTX 4090'}
+BASELINE = 'inputs/baseline/grind'
+HARNESS_DEPENDENCIES = ('scripts/check_pqb_final.py', 'scripts/pqb_descriptor.py')
+CONSUMER_TIMEOUT_SECONDS = 120
 GATE_CASES = 14
 REGISTRY = 'ghcr.io/starknet-innovation/qsb-solver@'
 BUILD_FILES = ('oci-identity.json', 'image-config.json', 'binding.json', 'build-receipt.json')
@@ -138,7 +144,7 @@ def native_device(files, build):
         raise ValueError('Expected exactly one recorded GPU')
     gpu = [c.strip() for c in rows[0].split(',')]
     device = identity['expectedDevice']
-    if len(gpu) != 6 or gpu[3].replace('.', '') != arch or device not in gpu[0]:
+    if len(gpu) != 6 or gpu[3].replace('.', '') != arch or gpu[0] != GPU_MODELS[arch]:
         raise ValueError('Recorded GPU %r (compute capability %s) is not the expected %s'
                          % (gpu[0], gpu[3] if len(gpu) > 3 else '?', device))
     return dict(cudaArchitecture=arch, device=device, gpuName=gpu[0], gpuUuid=gpu[1], driver=gpu[2])
@@ -202,6 +208,10 @@ def runner_receipts(files, solver, build, gate, gate_commit, plan_sha256, gpu):
     installed = read(files, 'environment/worker-files.json')
     if any(installed.get(name) != digest for name, digest in build['binding']['files'].items()):
         raise ValueError('Installed worker files differ from the binding')
+    baseline = planned.get(BASELINE, {}).get('sha256')
+    if not baseline or binaries.get('baselineSha256') != baseline \
+            or (result.get('baseline') or {}).get('expectedSha256') != baseline:
+        raise ValueError('Comparison baseline differs from the reviewed plan')
     reverify = read(files, 'reverify.json')
     if reverify.get('workerUnchanged') is not True or reverify.get('baselineUnchanged') is not True:
         raise ValueError('Worker or baseline changed during the run')
@@ -209,14 +219,16 @@ def runner_receipts(files, solver, build, gate, gate_commit, plan_sha256, gpu):
     rows = gate_result.get('correctness') or []
     if gate_result.get('status') != 'passed' or gate_result.get('correctnessPassed') is not True \
             or gate_result.get('nativeDevice') is not True or len(rows) != GATE_CASES \
-            or gpu['device'] not in str((gate_result.get('device') or {}).get('device', '')) \
+            or (gate_result.get('device') or {}).get('device') != gpu['gpuName'] \
             or not all(r.get('pass') for r in rows):
         raise ValueError('Standalone native gate did not pass')
     return result
 
 
 def verify_small_cases(files, prefix, row, gate, binary_sha, device):
-    """check_pqb_final.verify_small_cases with the device taken from the run, not 'A10G'."""
+    """check_pqb_final.verify_small_cases with the device taken from the run, not 'A10G'.
+
+    device is the full GPU model recorded in gpu.csv; each case must report exactly that model."""
     if row['gateSha256'] != gate['sha256']:
         raise ValueError('Native gate checksum differs from reviewed gate')
     cases = gate['expected']['cases']
@@ -244,7 +256,7 @@ def verify_small_cases(files, prefix, row, gate, binary_sha, device):
         stdout = text(files, base + 'stdout.txt').splitlines()
         reports = [json.loads(line[7:], object_pairs_hook=unique) for line in stdout if line.startswith('@range ')]
         setups = [json.loads(line[7:], object_pairs_hook=unique) for line in stdout if line.startswith('@setup ')]
-        if len(reports) != 1 or len(setups) != 1 or device not in setups[0].get('device', ''):
+        if len(reports) != 1 or len(setups) != 1 or setups[0].get('device') != device:
             raise ValueError('Native small-case completion/device differs: ' + case['label'])
         report = reports[0]
         args = {str(case['args'][i]): int(case['args'][i + 1]) for i in range(0, len(case['args']), 2)}
@@ -309,14 +321,14 @@ def native_rows(files, solver, build, gate, gate_commit, plan_sha256):
                 raise ValueError('Installed worker Python differs from committed source')
         if row['binding']['files']['grind'] != row['buildReceipt']['binarySha256']:
             raise ValueError('Native binary binding differs')
-        verify_small_cases(files, prefix, row, gate, build['binding']['files']['grind'], gpu['device'])
+        verify_small_cases(files, prefix, row, gate, build['binding']['files']['grind'], gpu['gpuName'])
         unit = row['unit']
         attempt = max(range(1 if stage == 'pinning' else ranges['unit_count'](stage)),
                       key=lambda a: ranges['work_range'](stage, a)['count'])
         if not unit['pass'] or not unit['nativeDevice'] or not unit['gateCountSanity'] \
                 or unit['jobSeconds'] >= timeout or unit['attempt'] != attempt \
                 or unit['workRange'] != ranges['work_range'](stage, attempt) \
-                or len(unit['device']) != 1 or gpu['device'] not in unit['device'][0].get('device', ''):
+                or len(unit['device']) != 1 or unit['device'][0].get('device') != gpu['gpuName']:
             raise ValueError('Largest native unit did not meet the fixed plan')
         response = read(files, prefix + 'worker-result.json')
         request = read(files, prefix + 'request.json')['input']
@@ -414,6 +426,12 @@ def is_dry_run(files):
     return DRY_RUN_MARKER in files or kind.startswith('DRY RUN')
 
 
+def verify_proposal(proposal, artifacts):
+    """The whole proposal, not only its solver, must be the one these build artifacts produce."""
+    if proposal != build_proposal(artifacts, proposal['solver']['solverCommit'], proposal.get('cudaArchitecture')):
+        raise ValueError('Proposal differs from the one these build artifacts produce')
+
+
 def check(app, commit, archive, archive_sha256, proposal_path, out, artifacts, gate_checksums, gate_commit,
           plan_sha256):
     app, out, archive = app.resolve(), out.resolve(), Path(archive).resolve()
@@ -437,6 +455,7 @@ def check(app, commit, archive, archive_sha256, proposal_path, out, artifacts, g
     if REGISTRY + build['identity']['imageDigest'] != solver['image'] \
             or build['binding']['solverCommit'] != solver['solverCommit']:
         raise ValueError('Descriptor differs from build artifact')
+    verify_proposal(proposal, artifacts)
     gate = reviewed_gate(gate_checksums.read_bytes(), gate_commit, solver, build)
     files = read_result_archive(archive.read_bytes(), archive_sha256)
     rows, gpu = native_rows(files, solver, build, gate, gate_commit, plan_sha256)
@@ -444,15 +463,23 @@ def check(app, commit, archive, archive_sha256, proposal_path, out, artifacts, g
     out.mkdir(parents=True, exist_ok=False)
     (out / 'check.mts').write_text(TS)
     (out / 'input.json').write_text(json.dumps(dict(proposal=proposal, rows=rows)))
-    result = subprocess.run([str(app / 'node_modules/.bin/tsx'), str(out / 'check.mts'), str(app), str(out / 'input.json')],
-                            cwd=app, env={**os.environ, 'QSB_NETWORK': 'mainnet'}, capture_output=True, text=True,
-                            timeout=120)
+    try:
+        result = subprocess.run([str(app / 'node_modules/.bin/tsx'), str(out / 'check.mts'), str(app),
+                                 str(out / 'input.json')], cwd=app, env={**os.environ, 'QSB_NETWORK': 'mainnet'},
+                                capture_output=True, text=True, timeout=CONSUMER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        def captured(value):
+            return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
+        result = subprocess.CompletedProcess(error.cmd, 124, captured(error.stdout),
+                                             captured(error.stderr) + '\nTimed out after %d s\n'
+                                             % CONSUMER_TIMEOUT_SECONDS)
     (out / 'stdout').write_text(result.stdout); (out / 'stderr').write_text(result.stderr)
     runner = read(files, 'result.json')
     receipt = dict(format='qsb-pqb-runpod-consumer-v1', status='failed', consumerCommit=commit,
                    consumerTree=git('rev-parse', 'HEAD^{tree}'), resultArchiveSha256=archive_sha256,
                    resultSha256SumsSha256=sha(files['SHA256SUMS']), fetchPlanSha256=plan_sha256,
                    proposalSha256=sha(proposal_path.read_bytes()), harnessSha256=sha(Path(__file__).read_bytes()),
+                   harnessDependencySha256={path: sha((ROOT / path).read_bytes()) for path in HARNESS_DEPENDENCIES},
                    typescriptSha256=sha(TS.encode()), nativeGateSha256=gate['sha256'], nativeGateCommit=gate['commit'],
                    runnerSourceCommit=runner['sourceCommit'], runnerControllerSha256=runner['source']['controllerSha256'],
                    imageRef=runner['imageRef'], gpu=gpu, dryRun=dry_run,

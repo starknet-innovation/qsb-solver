@@ -162,7 +162,7 @@ def relabel(out, kernel_commit=SM89_COMMIT):
                                           device=dict(device=NEW_DEVICE), correctness=gate_rows))
     files['result.json'] = dump(dict(
         format='qsb-pqb-runpod-qualification-v1', status='passed', cudaArchitecture='89', imageRef=image_ref,
-        sourceCommit=INPUTS_COMMIT, failedSteps=[], notRun=[],
+        sourceCommit=INPUTS_COMMIT, failedSteps=[], notRun=[], baseline=dict(expectedSha256=OLD_GRIND),
         evidenceKind='DRY RUN: relabelled 18 November A10G outputs; not native sm89 evidence',
         source=dict(expectedPlanSha256=sha(plan_raw), planSha256=sha(plan_raw), controllerSha256=controller),
         steps=[dict(name=n, status='passed') for n in ('environment', 'gate', 'units', 'comparison', 'reverify')]))

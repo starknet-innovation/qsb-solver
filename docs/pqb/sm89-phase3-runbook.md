@@ -429,12 +429,17 @@ Run it with `scripts/check_pqb_runpod.py`, the RunPod variant of `check_pqb_fina
 qsb-app checkout, with the receipts outside both checkouts and outside `$CAP/result`. It reads the
 retained archive `$CAP/result.tar.gz` itself, checked against `H` (captured separately in §6 step 2),
 never the extracted directory, whose own `SHA256SUMS` could be resealed. `$A` and `$P` are the
-inputs commit and fetch-plan hash recorded in §2:
+inputs commit and fetch-plan hash recorded in §2, `$RUN` the run directory from §2. Run from the
+root of this repository (fetched with full history and tags, so `$A` and `e62f9fb…` resolve):
 
 ```sh
+APP=~/qsb-private/qsb-app-replay                           # clean qsb-app checkout, outside this repo
+git -C ~/ws/qsb-app worktree add --detach $APP origin/main && (cd $APP && npm ci --ignore-scripts)
+APP_COMMIT=$(git -C $APP rev-parse HEAD)                   # record it; `git -C $APP status --porcelain` must be empty
+WORK=~/qsb-private/runpod-replay/sm89-phase3-$DATE && mkdir -p $WORK    # receipts, outside both checkouts and $CAP/result
 python3 scripts/check_pqb_runpod.py proposal --commit e62f9fb9b813031e5fac78ae82195e234cc3ba90 \
     --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified $WORK/proposal.json
-git show $A:ops/runpod-pqb-qualify/runs/2026-12-02-sm89/gate-SHA256SUMS > $WORK/gate-SHA256SUMS
+git show $A:$RUN/gate-SHA256SUMS > $WORK/gate-SHA256SUMS
 python3 scripts/check_pqb_runpod.py check $APP $APP_COMMIT $CAP/result.tar.gz $H \
     $WORK/proposal.json $WORK/consumer --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified \
     --native-gate-checksums $WORK/gate-SHA256SUMS --native-gate-commit $A --plan-sha256 $P

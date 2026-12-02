@@ -1,4 +1,5 @@
 """scripts/check_pqb_runpod.py on relabelled 18 November outputs. Local only: no pod, no qsb-app run."""
+import contextlib
 import gzip
 import hashlib
 import io
@@ -6,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -156,6 +158,26 @@ class RunpodReplayTests(unittest.TestCase):
                        lambda v: v['unit']['device'][0].update(device='NVIDIA A10G'))
         self.refuses(self.reseal_unit(root, 'pinning', 0), 'Largest native unit')
 
+    def test_gpu_model_must_be_exact(self):
+        root = self.copy()
+        archive, _ = fixture.rewrite(root, 'environment/gpu.csv',
+                                     lambda raw: raw.replace(b'GeForce RTX 4090,', b'GeForce RTX 4090 D,'))
+        self.refuses(archive, 'Recorded GPU')
+        root = self.copy()
+        self.refuses(self.edit_json(root, 'gate/result.json', lambda v: v.update(
+            device={'device': 'NVIDIA GeForce RTX 4090 D'})), 'Standalone native gate')
+        root = self.copy()
+        self.edit_json(root, 'units/round0/result.json',
+                       lambda v: v['unit']['device'][0].update(device='NVIDIA GeForce RTX 4090 D'))
+        self.refuses(self.reseal_unit(root, 'round0', 1), 'Largest native unit')
+
+    def test_baseline_must_be_the_planned_binary(self):
+        for name, change in (('environment/binaries.json', lambda v: v.update(baselineSha256='1' * 64)),
+                             ('result.json', lambda v: v.update(baseline={'expectedSha256': '1' * 64})),
+                             ('result.json', lambda v: v.pop('baseline'))):
+            root = self.copy()
+            self.refuses(self.edit_json(root, name, change), 'baseline differs from the reviewed plan')
+
     def test_gpu_csv_with_nvidia_smi_stderr_is_read(self):
         root = self.copy()
         archive, _ = fixture.rewrite(root, 'environment/gpu.csv',
@@ -284,11 +306,74 @@ class RunpodReplayTests(unittest.TestCase):
         for path in QUALIFIED.iterdir():
             shutil.copy(path, artifacts / path.name)
         (artifacts / 'image-config.json').write_bytes(b'{}')
-        with self.assertRaisesRegex(ValueError, 'image-config.json'):
+        with self.assertRaisesRegex(ValueError, 'differs from its SHA256SUMS: image-config.json'):
+            runpod.build_proposal(artifacts, SM89)
+        # Reseal the inventory too: only the configDigest comparison can refuse it now.
+        sums = (artifacts / 'SHA256SUMS').read_text().replace(
+            'de53d543e7c5217732601793058c5dbd64616776321a2bffb533b3a2a068a8f7', sha(b'{}'))
+        (artifacts / 'SHA256SUMS').write_text(sums)
+        with self.assertRaisesRegex(ValueError, 'image-config.json differs from the build configDigest'):
             runpod.build_proposal(artifacts, SM89)
         os.remove(artifacts / 'image-config.json')
         with self.assertRaises(OSError):
             runpod.build_proposal(artifacts, SM89)
+
+    def test_whole_proposal_must_match_the_build(self):
+        runpod.verify_proposal(self.proposal, QUALIFIED)
+        for change in (dict(binarySha256='0' * 64), dict(cudaArchitecture='86'),
+                       dict(buildArtifactsSha256Sums='0' * 64), dict(publicationVerified=True),
+                       dict(status='READY')):
+            with self.assertRaises(ValueError):
+                runpod.verify_proposal(dict(self.proposal, **change), QUALIFIED)
+
+    # ----- end to end, with a stub consumer (no qsb-app, no network) -----
+    def stub_consumer(self, script):
+        app = Path(tempfile.mkdtemp(dir=self.tmp.name)) / 'app'
+        (app / 'contracts').mkdir(parents=True)
+        (app / 'contracts/pqb-ranked-v2.json').write_bytes(source(SM89, 'contracts/pqb-ranked-v2.json'))
+        (app / 'package-lock.json').write_text('{}')
+        tsx = app / 'node_modules/.bin/tsx'
+        tsx.parent.mkdir(parents=True)
+        tsx.write_text('#!/bin/sh\n' + script)
+        tsx.chmod(0o755)
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(app), *args], text=True,
+                                           env={**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+                                                'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}).strip()
+        git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'stub')
+        proposal = app.parent / 'proposal.json'
+        proposal.write_text(json.dumps(self.proposal))
+        gate = app.parent / 'gate-SHA256SUMS'
+        gate.write_bytes(source(A, fixture.RUN_DIR + 'gate-SHA256SUMS'))
+        return app, git('rev-parse', 'HEAD'), proposal, gate
+
+    def run_check(self, script):
+        app, commit, proposal, gate = self.stub_consumer(script)
+        out = app.parent / 'receipts'
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = runpod.check(app, commit, self.archive, self.h, proposal, out, QUALIFIED, gate, A, P)
+        return status, json.loads((out / 'result.json').read_text())
+
+    def test_check_end_to_end_keeps_the_dry_run_label_and_dependency_hashes(self):
+        status, receipt = self.run_check('echo \'{"status":"passed","scope":"Fresh exact-image native envelopes"}\'\n')
+        self.assertEqual(status, 0)
+        self.assertEqual(receipt['status'], 'passed')
+        self.assertTrue(receipt['dryRun'])
+        self.assertTrue(receipt['scope'].startswith('DRY RUN'))
+        self.assertEqual(receipt['consumerScope'], 'Fresh exact-image native envelopes')
+        self.assertEqual(receipt['resultArchiveSha256'], self.h)
+        self.assertEqual(set(receipt['harnessDependencySha256']), set(runpod.HARNESS_DEPENDENCIES))
+
+    def test_check_records_a_consumer_timeout_as_a_failed_receipt(self):
+        original = runpod.CONSUMER_TIMEOUT_SECONDS
+        runpod.CONSUMER_TIMEOUT_SECONDS = 1
+        try:
+            status, receipt = self.run_check('echo partial\nsleep 5\n')
+        finally:
+            runpod.CONSUMER_TIMEOUT_SECONDS = original
+        self.assertEqual(status, 124)
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertIn('Timed out after 1 s', receipt['error'])
 
     # ----- receipts -----
     def test_check_keeps_receipts_outside_checkouts_and_the_retained_result(self):

@@ -3,11 +3,15 @@
   "status": "passed",
   "consumerCommit": "766b28a1aac683e58a79883170d56b6c5cee8ee1",
   "consumerTree": "a6f7001a115fcf93694ed4763d780c3371d4244b",
-  "resultArchiveSha256": "94f4e86acdaec1c711b78f34bc7ab0e962482b5500a31c157f693cddff6556b5",
-  "resultSha256SumsSha256": "5aef88cafc21c960b0025af230c1497a547aafa204bf884c49fc3822c4bd784d",
+  "resultArchiveSha256": "a89b19bbf10b3cdee79d701d536e2fd74106a342317bc037cd1b839c6a7cdd36",
+  "resultSha256SumsSha256": "d114f114f3d83fcbd8a627ba343f0c0d316a37b5375838afeccc5b15e6f0884c",
   "fetchPlanSha256": "51628f85837cd3b4ff144c5174b5c64f48d8e09d62c58cf96fe8b3e3a0fa4eb1",
   "proposalSha256": "4d8c248c28703aae2a17f2bd06e34abee12f67a2f76c4b80dbbec11a34e000ea",
-  "harnessSha256": "0e37bdef27d9047c2be5772c918eba29b5f08984c347f562b5cac790cf440fc7",
+  "harnessSha256": "a1952fa1c9efe0e2d6f984d5972b46e4aa85558fe9519c4c54403aca9e6eda67",
+  "harnessDependencySha256": {
+    "scripts/check_pqb_final.py": "5f0e6e9f2e81cf58c9e53662fee423cca135d1b38837ef2be665425f381180db",
+    "scripts/pqb_descriptor.py": "20a88ff7a2b93d50906f913c512d57bf24bb636b817654404e91ea8aa6dc49c5"
+  },
   "typescriptSha256": "b0ed466d12f1df363863814c480c63842b116a37216dc1bbb3fc5997a08e9e94",
   "nativeGateSha256": "1d698acc539ca41929dfc7a68cde37a71fa26eb33bc692e360c6d8c40198495f",
   "nativeGateCommit": "3d053a493e4b545fbdef074ead2fa880ea5efa18",
