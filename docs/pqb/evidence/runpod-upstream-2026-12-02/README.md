@@ -34,9 +34,10 @@ non-zero.
 
 ## Gap stress test inputs
 
-[`gap-stress-inputs.tar.gz`](gap-stress-inputs.tar.gz) contains the exact inputs that
+[`gap-stress-inputs/`](gap-stress-inputs) contains the exact inputs that
 [`gap_stress.py`](gap_stress.py) read: `src/` holds the kernel snapshots and `fix/` the v1
-problems. Per-file hashes are in [`gap-stress-inputs.SHA256SUMS`](gap-stress-inputs.SHA256SUMS).
+problems. Per-file hashes are in [`gap-stress-inputs/SHA256SUMS`](gap-stress-inputs/SHA256SUMS)
+(check with `shasum -a 256 -c SHA256SUMS` from that directory).
 
 - `src/grind_6ad5b68.cu` and `src/grind_head_7bb0227.cu` equal `research/pqb-ranked/grind.cu`
   at commits `6ad5b68` and `7bb0227`.
@@ -47,8 +48,9 @@ problems. Per-file hashes are in [`gap-stress-inputs.SHA256SUMS`](gap-stress-inp
   builder at `e99da3d` from a throwaway synthetic lock.
 
 Run it as `SRC21=… SRC20=… SRCCUR=… OUT=… python3 -I gap_stress.py <repository root>
-<extracted dir>`, from a checkout of this repository, with `coincurve==21.0.0` installed for the
-reference. The source names are files under `<extracted dir>/src`.
+<inputs dir>`, from a checkout of this repository, with `coincurve==21.0.0` installed for the
+reference. `<inputs dir>` is a writable copy of `gap-stress-inputs/`, and the source names are
+files under its `src/`.
 
 `gap_stress.py` is kept as it ran, and it exits 0 whatever it finds; it prints `NOTE` lines for
 unexpected cases. [`check_gap_stress.py`](check_gap_stress.py) is the strict verdict: it exits 1

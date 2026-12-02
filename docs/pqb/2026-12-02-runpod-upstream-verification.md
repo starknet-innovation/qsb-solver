@@ -160,8 +160,8 @@ Logs and gzipped per-range results:
 [`gap-stress-7bb0227.log`](evidence/runpod-upstream-2026-12-02/gap-stress-7bb0227.log) and
 [`gap-stress-6ad5b68-gap21.log`](evidence/runpod-upstream-2026-12-02/gap-stress-6ad5b68-gap21.log).
 The exact kernel snapshots and problems are in
-[`gap-stress-inputs.tar.gz`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs.tar.gz),
-with hashes in [`gap-stress-inputs.SHA256SUMS`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs.SHA256SUMS).
+[`gap-stress-inputs/`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs),
+with hashes in [`gap-stress-inputs/SHA256SUMS`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs/SHA256SUMS).
 This is CPU emulation of the kernel source, not native GPU execution.
 
 None of this RunPod run executed our adapted kernel on a GPU. The native evidence for the
