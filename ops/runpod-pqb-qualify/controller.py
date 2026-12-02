@@ -79,6 +79,12 @@ class Hard(Exception):
     """A response retrying will not fix (401, 403, 409, malformed body)."""
 
 
+def _failed(kind, message, evidence):
+    error = kind(message)
+    error.evidence = evidence                  # the failing response, redacted like any other
+    return error
+
+
 class MissingKey(Exception):
     pass
 
@@ -141,9 +147,8 @@ class RunPodAPI:
         record = self.evidence('DELETE', path, status, body)
         if status in (200, 202, 204, 404):
             return record
-        if status == 429 or status >= 500:
-            raise Transient(f'DELETE {path}: HTTP {status}')
-        raise Hard(f'DELETE {path}: HTTP {status}')
+        raise _failed(Transient if status == 429 or status >= 500 else Hard,
+                      f'DELETE {path}: HTTP {status}', record)
 
     def get_pod(self, pod_id):
         """Return (gone, evidence): gone is True only on 404."""
@@ -154,9 +159,8 @@ class RunPodAPI:
             return True, record
         if status == 200:
             return False, record
-        if status == 429 or status >= 500:
-            raise Transient(f'GET {path}: HTTP {status}')
-        raise Hard(f'GET {path}: HTTP {status}')
+        raise _failed(Transient if status == 429 or status >= 500 else Hard,
+                      f'GET {path}: HTTP {status}', record)
 
     def account_id(self):
         """The id of the account the key belongs to (GET /account; docs.runpod.io
@@ -174,9 +178,11 @@ class RunPodAPI:
             raise Hard('GET /account: malformed body') from None
         return account
 
-    def list_pods(self):
-        """Every pod on every page, or raise: an incomplete listing never counts as clean."""
-        pods, pages, cursor = [], [], None
+    def list_pods(self, pages=None):
+        """Every pod on every page, or raise: an incomplete listing never counts as clean. Each
+        page's evidence is appended to `pages` as it arrives, so it survives a later failure."""
+        pods, cursor = [], None
+        pages = [] if pages is None else pages
         for _ in range(LIST_PAGE_LIMIT):
             path = '/pods?limit=1000' + ('&cursor=' + urllib.parse.quote(cursor, safe='') if cursor else '')
             status, body = self.request('GET', path)
@@ -196,7 +202,7 @@ class RunPodAPI:
             pods.extend({'id': p.get('id'), 'name': p.get('name'), 'status': p.get('status')}
                         for p in page if isinstance(p, dict))
             if not pagination.get('hasNextPage'):
-                return pods, pages
+                return pods
             cursor = pagination.get('nextCursor')
             if not cursor:
                 raise Hard('GET /pods: hasNextPage without nextCursor')
@@ -435,28 +441,36 @@ class Controller:
 
     # -- cleanup
 
-    def _attempt(self, entry, known):
-        """One pass. Return (verified, record). Raises Transient or Hard."""
+    def _attempt(self, entry, known, record):
+        """One pass. Returns verified; raises Transient or Hard. `record` is filled as each provider
+        call completes, so a pass that fails part-way still leaves the evidence of what it did."""
         name = entry['podName']
-        account = self.api.account_id()
-        if account != entry['accountId']:
-            raise Hard(f'this key belongs to RunPod account {account}, but the launch was reserved in '
-                       f'{entry["accountId"]}; its listing and 404s say nothing about that pod')
-        pods, pages = self.api.list_pods()
-        for pod in pods:
-            if pod['name'] == name and pod['id']:
-                known.add(pod['id'])
-        deletes = [self.api.delete_pod(pod_id) for pod_id in sorted(known)]
-        gets, all_gone = [], True
-        for pod_id in sorted(known):
-            gone, record = self.api.get_pod(pod_id)
-            gets.append(record)
-            all_gone = all_gone and gone
-        pods_after, pages_after = self.api.list_pods()
-        remaining = sorted({p['id'] for p in pods_after if p['id'] in known or p['name'] == name})
-        record = {'podIds': sorted(known), 'listBefore': pages, 'deletes': deletes, 'gets': gets,
-                  'listAfter': pages_after, 'remainingInList': remaining}
-        return all_gone and not remaining, record
+        record.update(accountId=None, podIds=None, listBefore=[], deletes=[], gets=[], listAfter=[],
+                      remainingInList=None)
+        try:
+            account = record['accountId'] = self.api.account_id()
+            if account != entry['accountId']:
+                raise Hard(f'this key belongs to RunPod account {account}, but the launch was reserved in '
+                           f'{entry["accountId"]}; its listing and 404s say nothing about that pod')
+            pods = self.api.list_pods(record['listBefore'])
+            for pod in pods:
+                if pod['name'] == name and pod['id']:
+                    known.add(pod['id'])
+            record['podIds'] = sorted(known)
+            for pod_id in sorted(known):
+                record['deletes'].append(self.api.delete_pod(pod_id))
+            all_gone = True
+            for pod_id in sorted(known):
+                gone, evidence = self.api.get_pod(pod_id)
+                record['gets'].append(evidence)
+                all_gone = all_gone and gone
+            pods_after = self.api.list_pods(record['listAfter'])
+        except (Transient, Hard) as error:
+            record['failedCall'] = getattr(error, 'evidence', None)
+            raise
+        remaining = record['remainingInList'] = sorted(
+            {p['id'] for p in pods_after if p['id'] in known or p['name'] == name})
+        return all_gone and not remaining
 
     def resolve(self, launch_id, reason):
         """Delete every pod this entry owns (its id and exact-name matches) and verify.
@@ -475,17 +489,19 @@ class Controller:
             started, errors, record, verified, attempts = self.clock(), [], None, False, 0
             for attempt in range(self.max_attempts):
                 attempts = attempt + 1
+                record = {}
                 try:
-                    verified, record = self._attempt(entry, known)
+                    verified = self._attempt(entry, known, record)
                     if verified:
                         break
                     errors.append({'attempt': attempts, 'at': self.clock(), 'error': 'not yet verified',
                                    'remainingInList': record['remainingInList']})
                 except Transient as error:
-                    errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error)})
+                    errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error),
+                                   'partial': record})
                 except Hard as error:
                     errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error),
-                                   'hard': True})
+                                   'hard': True, 'partial': record})
                     break
                 if attempt + 1 < self.max_attempts:
                     self.sleep(min(BACKOFF_BASE * 2 ** attempt, BACKOFF_CAP))

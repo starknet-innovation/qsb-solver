@@ -411,5 +411,23 @@ class ControllerTest(unittest.TestCase):
         self.assertIn('cleanup-restarted', [e['action'] for e in entry['events']])
 
 
+    def test_partial_cleanup_keeps_the_evidence_it_gathered(self):
+        self.launch()
+        self.api.pods['dup1'] = {'id': 'dup1', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
+        # DELETE of the first pod succeeds; the second is refused (403, a hard stop).
+        self.api.script[('DELETE', 'pod')] = [None, 403]
+        code = ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1'], http=self.api,
+                        base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock, sleep=self.clock.sleep,
+                        out=self.out, err=self.err)
+        self.assertEqual(code, 1)
+        cleanup = self.entry()['cleanup']
+        last = cleanup['lastAttempt']
+        self.assertEqual(last['accountId'], 'acct-launch')
+        self.assertTrue(last['listBefore'])                     # the listing before the failure
+        self.assertEqual([d['status'] for d in last['deletes']], [204])   # the DELETE that succeeded
+        self.assertEqual(last['failedCall']['status'], 403)     # and the one that failed
+        self.assertEqual(cleanup['errors'][-1]['partial'], last)
+        self.assertNotIn(KEY, json.dumps(self.entry()))
+
 if __name__ == '__main__':
     unittest.main()
