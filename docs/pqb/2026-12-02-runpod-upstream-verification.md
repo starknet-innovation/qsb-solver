@@ -36,7 +36,8 @@ vendored notices updated to upstream's bytes (see [ASSESSMENT](ASSESSMENT.md)).
   - pod `px3ifsn5z78qbh`, 2 GPUs in EU-RO-1.
 
   Six was the most offered in one pod at the time, and seven or eight showed no stock. Image
-  `nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:d49bb8a4…2ad1`.
+  `nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:d49bb8a4ff97fb5fe477947a3f02aa8c0a53eae77e11f00ec28618a0bcaa2ad1`
+  (also in the evidence [README](evidence/runpod-upstream-2026-12-02/README.md)).
 - **Build on each pod from source:** pqb at `e99da3d` built with upstream's own
   `grinderbin.nvcc_command` (nvcc 12.6.85, sm_75/80/86/89/90 plus compute_89 PTX, static libgcc
   and libstdc++). The prebuilt binary was hashed, never run.
@@ -60,7 +61,7 @@ vendored notices updated to upstream's bytes (see [ASSESSMENT](ASSESSMENT.md)).
 | Check | EU-RO-1 (2 GPUs) | US-IL-1 (6 GPUs) |
 |---|---|---|
 | Known-answer self-test (192 + 47 hits) | exact on both GPUs | exact on all 6 |
-| `tests.test_gpu` | 2/2 OK | 2/2 OK |
+| `tests.test_gpu` (GPU 0 only) | 2/2 OK | 2/2 OK |
 | Exit codes / `@lost` batches | all 0 / none | all 0 / none |
 | Hits re-derived by pqb | 7,200, no mismatch | 21,600, no mismatch |
 | Gate hits vs expectation, z-score (pin / r0 / r1) | 0.85 / −1.23 / −0.56 | 0.41 / −0.51 / −1.50 |
@@ -69,7 +70,7 @@ The z-scores test the 24-bit gate over about 1.24 M hits. They show no sign of s
 skipped trials, although statistics cannot prove exhaustive coverage. Upstream's random pinning
 and its unhandled exceptional curve cases are outside what these checks can detect.
 
-## Rates (G trials/s per GPU, 18 samples per stage per host)
+## Rates (G trials/s per GPU; 6 samples per stage on EU-RO-1, 18 on US-IL-1)
 
 | Stage | Upstream's RTX 4090 (author report) | EU-RO-1 | US-IL-1 | All 8 GPUs |
 |---|---|---|---|---|
@@ -81,6 +82,14 @@ Upstream's published 4090 rates reproduce to within about 1.5% on average. Hosts
 card differ by about 5%. The US-IL-1 GPUs had a lower maximum SM clock (3105 MHz against
 3135 MHz) and a much slower host CPU. These are 45-second steady-state component rates; they
 exclude startup, build, transfer and verification.
+
+Receipt limits: per-sample rows are retained for EU-RO-1 only. For US-IL-1 only the per-stage
+mean, minimum and maximum and the per-GPU means survive. Raw logs, hit files and `results.json`
+were deleted with both pods. The US-IL-1 and all-8-GPU figures are therefore reported
+aggregates that cannot be re-derived from retained samples, not a full performance receipt.
+The driver also exits 0 even when it records a failure, so the correctness table comes from
+the recorded fields, not exit status. See the evidence
+[README](evidence/runpod-upstream-2026-12-02/README.md).
 
 ## Findings beyond the rates
 
@@ -147,6 +156,9 @@ against the independent reference. Every range matched exactly for both builds:
 Logs and gzipped per-range results:
 [`gap-stress-7bb0227.log`](evidence/runpod-upstream-2026-12-02/gap-stress-7bb0227.log) and
 [`gap-stress-6ad5b68-gap21.log`](evidence/runpod-upstream-2026-12-02/gap-stress-6ad5b68-gap21.log).
+The exact kernel snapshots and problems are in
+[`gap-stress-inputs.tar.gz`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs.tar.gz),
+with hashes in [`gap-stress-inputs.SHA256SUMS`](evidence/runpod-upstream-2026-12-02/gap-stress-inputs.SHA256SUMS).
 This is CPU emulation of the kernel source, not native GPU execution.
 
 None of this RunPod run executed our adapted kernel on a GPU. The native evidence for the
@@ -158,7 +170,7 @@ Both pods were deleted. `get-pod` returns 404 for each, and `list-pods` is empty
 template or other resource was created. The prepaid balance went from $36.43 to $32.80, a
 **$3.63** difference against the user's $10 cap; the estimate from list prices and pod lifetimes
 is $3.72. Neither is an invoice. Pod-local logs and hit files were deleted with the pods; the
-per-sample rows and aggregates read before deletion are retained. See
+EU-RO-1 per-sample rows and the US-IL-1 aggregates read before deletion are retained. See
 [`cleanup.json`](evidence/runpod-upstream-2026-12-02/cleanup.json).
 
 ## Applicability
