@@ -793,5 +793,70 @@ class ExportTest(unittest.TestCase):
             reassembly.reassemble([text], self.root / 'local')
 
 
+class ExecPodCaptureTest(unittest.TestCase):
+    """Captures as the exec-pod MCP tool returns them, and as Claude Code saves large results."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.out = self.root / 'result'
+        (self.out / 'units/round0').mkdir(parents=True)
+        (self.out / 'units/round0/native.json.gz').write_bytes(os.urandom(120_000))
+        (self.out / 'result.json').write_text('{"status": "passed"}\n')
+        (self.out / 'exit-code.txt').write_text('0\n')
+        (self.out / 'SHA256SUMS').write_text(''.join(
+            '%s  %s\n' % (sha256(p), p.relative_to(self.out).as_posix())
+            for p in sorted(self.out.rglob('*')) if p.is_file()))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def stdouts(self, chunk_bytes):
+        first = export.chunk(self.out, 0, chunk_bytes)
+        total = json.loads(first.splitlines()[0].split(' ', 1)[1])['total']
+        return [first] + [export.chunk(self.out, i, chunk_bytes) for i in range(1, total)]
+
+    def test_exec_pod_json_and_saved_tool_result_reassemble(self):
+        stdouts = self.stdouts(48 * 1024)
+        sha = (self.root / 'result.tar.gz.sha256').read_text().split()[0]
+        for form in ('exec-pod', 'saved'):
+            with self.subTest(form):
+                paths = []
+                for i, stdout in enumerate(stdouts):
+                    text = json.dumps(dict(durationMs=50, exitCode=0, stderr='', stdout=stdout, timedOut=False,
+                                           truncated=False), indent=2)
+                    if form == 'saved':
+                        text = json.dumps({'text': text}, indent=2)
+                    self.assertNotIn('\nQSB-CHUNK-END', text)        # escaped: invisible to a plain scan
+                    paths.append(self.root / ('%s-%d.txt' % (form, i)))
+                    paths[-1].write_text(text)
+                with redirect_stdout(io.StringIO()) as printed:
+                    status = reassembly.main(['--out', str(self.root / form), '--archive-sha256', sha]
+                                             + [str(p) for p in paths])
+                self.assertEqual(status, 0)
+                self.assertEqual(json.loads(printed.getvalue())['files'], 3)
+                self.assertEqual((self.root / form / 'units/round0/native.json.gz').read_bytes(),
+                                 (self.out / 'units/round0/native.json.gz').read_bytes())
+        # The decoded form still fails closed: a missing chunk and a corrupted one are refused.
+        wrapped = [json.dumps(dict(stdout=s)) for s in stdouts]
+        with self.assertRaisesRegex(reassembly.ReassemblyError, r'missing chunks \[1\]'):
+            reassembly.reassemble(wrapped[:1] + wrapped[2:], self.root / 'missing', sha)
+        lines = stdouts[1].split('\n')
+        lines[1] = ('B' if lines[1][0] != 'B' else 'C') + lines[1][1:]
+        with self.assertRaisesRegex(reassembly.ReassemblyError, 'does not match its SHA-256'):
+            reassembly.reassemble(wrapped + [json.dumps(dict(stdout='\n'.join(lines)))], self.root / 'bad', sha)
+
+    def test_largest_chunk_fits_the_exec_pod_stdout_cap(self):
+        # exec-pod cuts stdout at 1 MiB; the largest allowed chunk must print less than that.
+        (self.out / 'units/round0/native.json.gz').write_bytes(os.urandom(2 * export.MAX_CHUNK_BYTES))
+        (self.out / 'SHA256SUMS').write_text(''.join(
+            '%s  %s\n' % (sha256(p), p.relative_to(self.out).as_posix())
+            for p in sorted(self.out.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
+        text = export.chunk(self.out, 0, export.MAX_CHUNK_BYTES)
+        self.assertLess(len(text.encode()), 1 << 20)
+        with self.assertRaisesRegex(export.ExportError, 'chunk size'):
+            export.chunk(self.out, 0, export.MAX_CHUNK_BYTES + 1)
+
+
 if __name__ == '__main__':
     unittest.main()

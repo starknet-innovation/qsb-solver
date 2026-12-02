@@ -145,6 +145,9 @@ hardware is allocated.
 
 ## Phase 3: native run on one RTX 4090
 
+The operator's step-by-step commands, receipts, abort branches and the gaps still open are in the
+[Phase 3 run book](sm89-phase3-runbook.md).
+
 - **Hardware:** one RTX 4090, Secure Cloud, `gpu.minCudaVersion` `12.8` (the image is CUDA
   12.8.1, so it needs driver 570 or newer). Read price and stock fresh with `get-gpu-type`
   just before launch; on 2 December it was $0.89/h.
@@ -185,7 +188,9 @@ hardware is allocated.
   5. Write `SHA256SUMS`, collect and verify locally, then delete the pod.
 - **Time and cost:** on A10G each full unit took about 500 s. The 4090 should be faster, but
   budget for A10G time: 14 cases plus 3 units plus 18 comparison samples is under 1 hour.
-  - Hard deadline: 90 minutes from creation.
+  - Hard deadline: 90 minutes from creation (fixed at `reserve`, just before the create call).
+    The runner refuses to start with less than 3,650 s plus its 600 s collection margin left, so
+    reserve, create, image pull and fetch must finish within about 19 minutes.
   - Proposed cap: **$5**, about 5.6 h at $0.89/h. That covers one failed launch and setup
     overhead.
   - Track the balance before and after; it is not an invoice.

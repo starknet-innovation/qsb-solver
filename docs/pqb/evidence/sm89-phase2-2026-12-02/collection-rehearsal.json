@@ -1,0 +1,476 @@
+{
+ "format": "qsb-pqb-runpod-collection-rehearsal-v1",
+ "date": "2026-12-02",
+ "kind": "local rehearsal, synthetic public data, no pod, no spend",
+ "repository": {
+  "commit": "b36449996be73b20c584bdc0d237e7d7fad8ac0a",
+  "branch": "claude/pqb-sm89-phase2",
+  "uncommittedChanges": [
+   "ops/runpod-pqb-qualify/export_chunks.py",
+   "ops/runpod-pqb-qualify/reassemble.py",
+   "tests/test_runpod_pqb_qualify.py"
+  ],
+  "note": "Tool hashes \"atHead\" are the committed b364499 bytes; \"workingTree\" includes the fixes below (not committed)."
+ },
+ "host": {
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.11.16"
+ },
+ "toolSha256": {
+  "export_chunks.py": {
+   "atHead": "a5737b1e1f3061993737f6257f1ced6dfa500e8e3c02b2ea9c30b2bfe1f43308",
+   "workingTree": "27c48c92d2d4a39524b9132a72982dcd64b6ae43bb723b0cee6007cd5313c38d"
+  },
+  "reassemble.py": {
+   "atHead": "f099231e45d67776ac0f1478692a50c94c3e7039bff5a00e3e43cab4e72753e4",
+   "workingTree": "f4ab815c2ae28d4d5285b25fb484c9e88dfb08d91e4491f3aeb9a16ced87c425"
+  },
+  "run_in_pod.py": {
+   "atHead": "0f7751a1e412bbb528f0e410d5f81828ea81b5b8b1489456b92369c289e0ee13",
+   "workingTree": "0f7751a1e412bbb528f0e410d5f81828ea81b5b8b1489456b92369c289e0ee13"
+  },
+  "rehearse.py (scratch driver)": {
+   "workingTree": "9a94421038ced654fe3e5ae780955aeeb25e31823c5c87c66f0a8af019439ca7"
+  }
+ },
+ "limits": {
+  "execPod": {
+   "timeoutSeconds": "1-25 per call, default 20; timedOut means the call stopped waiting, the command keeps running",
+   "stdoutCap": "stdout and stderr each capped at 1 MiB; output past the cap is cut and truncated=true",
+   "requestBodyCap": "413 when the request body exceeds 1048576 bytes",
+   "commandArgs": "argv only (no shell unless sh -c), 1-256 args of <=4096 chars; env <=64 vars of <=16384 chars",
+   "sources": [
+    "https://docs.runpod.io/api-reference-v2/pods/run-a-command-in-a-pod (via RunPod MCP search-docs, 2026-12-02)",
+    "RunPod MCP describe-tool exec-pod schema, 2026-12-02 (timeoutSeconds min 1 max 25; \"stdout and stderr are each capped at 1 MiB (truncated true)\")"
+   ]
+  },
+  "claudeCodeClient": {
+   "resultSavedToFileAboveChars": 50000,
+   "defaultMaxMcpOutputTokens": 25000,
+   "warningTokens": 10000,
+   "httpResponseCapMiB": 16,
+   "behavior": "A successful MCP result longer than 50,000 characters (or over the token limit) is saved to the session tool-results directory and replaced by a message naming the path.",
+   "observedSavedFormat": "JSON {\"text\": \"<tool result text>\"} (observed on this machine for a RunPod MCP search-docs result, 2026-12-02); exec-pod result text is itself pretty JSON {durationMs, exitCode, stderr, stdout, timedOut, truncated} (observed in 74 exec-pod results on 2026-12-02). Saved exec-pod results not yet observed directly (largest 2 Dec exec-pod result was 6,975 chars).",
+   "sources": [
+    "https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings (fetched 2026-12-02)"
+   ]
+  }
+ },
+ "bindingLimit": "Not exec-pod: at 48 KiB/chunk stdout is 66,860 bytes (6.4% of the 1 MiB cap). The practical constraints are (1) captures arrive JSON-wrapped, (2) round trips per chunk vs the 600 s collect margin.",
+ "syntheticOutdir": {
+  "layout": "run_in_pod.py OUTDIR layout: result.json exit-code.txt SHA256SUMS fetched-*.json reverify.json environment/ gate/ units/{pinning,round0,round1}/ comparison/samples/ logs/",
+  "bytes": 5169245,
+  "files": 14,
+  "largest": "units/round0/native.json.gz 4,600,000 random bytes (13x the 18 Nov 354 KB); units/round1/timing.tar.gz 400,000 random bytes (5.5x the 73 KB)"
+ },
+ "runs": [
+  {
+   "chunkBytes": 49152,
+   "outdirBytes": 5169245,
+   "outdirFiles": 14,
+   "archiveBytes": 5064413,
+   "archiveSha256": "d11b4704d8bfb307284a0f78b417e801a3ad644eed23ae06b5308bb434e0a801",
+   "chunks": 104,
+   "firstCallSeconds": 0.1425,
+   "laterCallSecondsMedian": 0.0532,
+   "laterCallSecondsMax": 0.0621,
+   "stdoutBytesMax": 66860,
+   "stdoutBytesTotal": 6889167,
+   "localExportSeconds": 5.632,
+   "reassembledIdentical": true,
+   "forms": {
+    "raw": {
+     "captureChars": [
+      66963,
+      66975
+     ],
+     "over50kChars": 103,
+     "result": {
+      "exit": 0,
+      "seconds": 0.55,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-49152/local-raw.tar.gz",
+       "archiveSha256": "d11b4704d8bfb307284a0f78b417e801a3ad644eed23ae06b5308bb434e0a801",
+       "archiveBytes": 5064413,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "mcp-json": {
+     "captureChars": [
+      67864,
+      67873
+     ],
+     "over50kChars": 103,
+     "result": {
+      "exit": 0,
+      "seconds": 0.532,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-49152/local-mcp-json.tar.gz",
+       "archiveSha256": "d11b4704d8bfb307284a0f78b417e801a3ad644eed23ae06b5308bb434e0a801",
+       "archiveBytes": 5064413,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "claude-code-spill": {
+     "captureChars": [
+      68836,
+      68845
+     ],
+     "over50kChars": 103,
+     "result": {
+      "exit": 0,
+      "seconds": 0.579,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-49152/local-claude-code-spill.tar.gz",
+       "archiveSha256": "d11b4704d8bfb307284a0f78b417e801a3ad644eed23ae06b5308bb434e0a801",
+       "archiveBytes": 5064413,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    }
+   },
+   "failureModes": {
+    "missing-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 104"
+    },
+    "duplicated-different-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: two different captures of chunk 1"
+    },
+    "truncated-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 104"
+    },
+    "truncated-body-markers-kept": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: chunk 1 does not match its SHA-256 or length"
+    },
+    "wrong-archive-sha256": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: archive SHA-256 d11b4704d8bfb307284a0f78b417e801a3ad644eed23ae06b5308bb434e0a801 differs from the separately captured 0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "chunkBytes": 393216,
+   "outdirBytes": 5169245,
+   "outdirFiles": 14,
+   "archiveBytes": 5064426,
+   "archiveSha256": "9348c7caef6a32c72f28ec4396df884279ed58c2ebd7cc2a4f644339d7564e51",
+   "chunks": 13,
+   "firstCallSeconds": 0.1448,
+   "laterCallSecondsMedian": 0.0565,
+   "laterCallSecondsMax": 0.0627,
+   "stdoutBytesMax": 531647,
+   "stdoutBytesTotal": 6847376,
+   "localExportSeconds": 0.827,
+   "reassembledIdentical": true,
+   "forms": {
+    "raw": {
+     "captureChars": [
+      531752,
+      531761
+     ],
+     "over50kChars": 13,
+     "result": {
+      "exit": 0,
+      "seconds": 0.135,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-393216/local-raw.tar.gz",
+       "archiveSha256": "9348c7caef6a32c72f28ec4396df884279ed58c2ebd7cc2a4f644339d7564e51",
+       "archiveBytes": 5064426,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "mcp-json": {
+     "captureChars": [
+      538689,
+      538696
+     ],
+     "over50kChars": 13,
+     "result": {
+      "exit": 0,
+      "seconds": 0.177,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-393216/local-mcp-json.tar.gz",
+       "archiveSha256": "9348c7caef6a32c72f28ec4396df884279ed58c2ebd7cc2a4f644339d7564e51",
+       "archiveBytes": 5064426,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "claude-code-spill": {
+     "captureChars": [
+      545697,
+      545704
+     ],
+     "over50kChars": 13,
+     "result": {
+      "exit": 0,
+      "seconds": 0.221,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-393216/local-claude-code-spill.tar.gz",
+       "archiveSha256": "9348c7caef6a32c72f28ec4396df884279ed58c2ebd7cc2a4f644339d7564e51",
+       "archiveBytes": 5064426,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    }
+   },
+   "failureModes": {
+    "missing-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 13"
+    },
+    "duplicated-different-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: two different captures of chunk 1"
+    },
+    "truncated-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 13"
+    },
+    "truncated-body-markers-kept": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: chunk 1 does not match its SHA-256 or length"
+    },
+    "wrong-archive-sha256": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: archive SHA-256 9348c7caef6a32c72f28ec4396df884279ed58c2ebd7cc2a4f644339d7564e51 differs from the separately captured 0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  },
+  {
+   "chunkBytes": 524288,
+   "outdirBytes": 5169245,
+   "outdirFiles": 14,
+   "archiveBytes": 5064418,
+   "archiveSha256": "ccb8351b296d45818c043946f3491896a897e8d7a85255e7367cb835dca2ccb5",
+   "chunks": 10,
+   "firstCallSeconds": 0.1506,
+   "laterCallSecondsMedian": 0.0508,
+   "laterCallSecondsMax": 0.0539,
+   "stdoutBytesMax": 708709,
+   "stdoutBytesTotal": 6846004,
+   "localExportSeconds": 0.612,
+   "reassembledIdentical": true,
+   "forms": {
+    "raw": {
+     "captureChars": [
+      708816,
+      708822
+     ],
+     "over50kChars": 10,
+     "result": {
+      "exit": 0,
+      "seconds": 0.136,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-524288/local-raw.tar.gz",
+       "archiveSha256": "ccb8351b296d45818c043946f3491896a897e8d7a85255e7367cb835dca2ccb5",
+       "archiveBytes": 5064418,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "mcp-json": {
+     "captureChars": [
+      718053,
+      718058
+     ],
+     "over50kChars": 10,
+     "result": {
+      "exit": 0,
+      "seconds": 0.161,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-524288/local-mcp-json.tar.gz",
+       "archiveSha256": "ccb8351b296d45818c043946f3491896a897e8d7a85255e7367cb835dca2ccb5",
+       "archiveBytes": 5064418,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    },
+    "claude-code-spill": {
+     "captureChars": [
+      727361,
+      727366
+     ],
+     "over50kChars": 10,
+     "result": {
+      "exit": 0,
+      "seconds": 0.204,
+      "stderr": "",
+      "summary": {
+       "archive": "scratch/after/cb-524288/local-claude-code-spill.tar.gz",
+       "archiveSha256": "ccb8351b296d45818c043946f3491896a897e8d7a85255e7367cb835dca2ccb5",
+       "archiveBytes": 5064418,
+       "files": 14,
+       "resultStatus": "passed",
+       "failedSteps": [],
+       "notRun": []
+      }
+     }
+    }
+   },
+   "failureModes": {
+    "missing-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 10"
+    },
+    "duplicated-different-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: two different captures of chunk 1"
+    },
+    "truncated-chunk": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: missing chunks [1] of 10"
+    },
+    "truncated-body-markers-kept": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: chunk 1 does not match its SHA-256 or length"
+    },
+    "wrong-archive-sha256": {
+     "exit": 1,
+     "outCreated": false,
+     "error": "reassembly failed: ReassemblyError: archive SHA-256 ccb8351b296d45818c043946f3491896a897e8d7a85255e7367cb835dca2ccb5 differs from the separately captured 0000000000000000000000000000000000000000000000000000000000000000"
+    }
+   }
+  }
+ ],
+ "beforeFix": {
+  "note": "Same rehearsal with the committed tools (b364499): raw captures reassembled; JSON captures failed closed.",
+  "results": {
+   "49152": {
+    "raw": {
+     "exit": 0,
+     "error": ""
+    },
+    "mcp-json": {
+     "exit": 1,
+     "error": "reassembly failed: ReassemblyError: no chunks found"
+    },
+    "claude-code-spill": {
+     "exit": 1,
+     "error": "reassembly failed: ReassemblyError: no chunks found"
+    }
+   },
+   "393216": {
+    "raw": {
+     "exit": 0,
+     "error": ""
+    },
+    "mcp-json": {
+     "exit": 1,
+     "error": "reassembly failed: ReassemblyError: no chunks found"
+    },
+    "claude-code-spill": {
+     "exit": 1,
+     "error": "reassembly failed: ReassemblyError: no chunks found"
+    }
+   }
+  }
+ },
+ "execPodTransferEstimate": {
+  "assumption": "Per call = exec-pod overhead (2 Dec: result time minus durationMs over 74 calls) + operator turn gap between consecutive exec-pod calls (2 Dec, 77 gaps, same agent loop) + local export command time. Calls = chunks + 1 (the separate cat of OUTDIR.tar.gz.sha256). Output transfer time of 67-709 KB per call not measured; not included. Pod CPU assumed comparable to this Mac for a 5 MB re-hash.",
+  "observed": {
+   "execOverheadSeconds": {
+    "median": 0.62,
+    "p10": 0.45,
+    "p90": 1.06,
+    "n": 74
+   },
+   "operatorTurnGapSeconds": {
+    "median": 2.6,
+    "p10": 2.1,
+    "p90": 8.2,
+    "n": 77
+   }
+  },
+  "byChunkBytes": {
+   "49152": {
+    "calls": 105,
+    "medianSeconds": 344,
+    "p90Seconds": 978
+   },
+   "393216": {
+    "calls": 14,
+    "medianSeconds": 46,
+    "p90Seconds": 130
+   },
+   "524288": {
+    "calls": 11,
+    "medianSeconds": 36,
+    "p90Seconds": 102
+   }
+  },
+  "collectMarginSeconds": 600
+ },
+ "codeChanges": [
+  "reassemble.py: candidates() also searches the JSON strings of a capture (exec-pod {\"stdout\": ...} and Claude Code {\"text\": ...}), recursively up to depth 4; same hash checks. Before: \"no chunks found\" for both forms.",
+  "export_chunks.py: MAX_CHUNK_BYTES 1 MiB -> 512 KiB. 1 MiB raw prints ~1.42 MB, past the exec-pod 1 MiB stdout cap (would always truncate and fail closed). 512 KiB prints 708,709 bytes.",
+  "tests/test_runpod_pqb_qualify.py: ExecPodCaptureTest (2 tests) appended."
+ ],
+ "tests": {
+  "command": "env -u PYTHONDONTWRITEBYTECODE python3 -m unittest discover -s tests -p 'test_*.py'",
+  "result": "Ran 379 tests, OK (skipped=1)"
+ },
+ "recommendation": {
+  "chunkBytes": 393216,
+  "reason": "Prints 531,647 bytes per call (51% of the 1 MiB cap); every full chunk exceeds 50,000 chars so Claude Code saves it verbatim to a file instead of the conversation; 5 MB -> 13 chunks (14 calls, est. ~45 s median, ~2.2 min p90) vs 104 chunks at the 48 KiB default (est. ~5.6 min median, ~16 min p90, above the 600 s collect margin at p90). The default was left unchanged."
+ },
+ "residualGaps": [
+  "No real exec-pod transfer was measured (no pod authorized); per-call output transfer latency for 0.5-0.7 MB is unmeasured.",
+  "A final chunk whose result is <=50,000 chars arrives inline in the conversation and must be written to a capture file by the operator; hashes catch any transcription error.",
+  "The saved-file format for an over-limit exec-pod result is inferred from a search-docs result on the same client, not observed for exec-pod itself.",
+  "README Export procedure still says \"default --chunk-bytes 49152\" and \"Save each call's output verbatim\"; it should name the JSON/saved-file capture and the recommended --chunk-bytes (README not in this task's edit scope)."
+ ]
+}

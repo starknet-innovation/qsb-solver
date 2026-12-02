@@ -26,7 +26,9 @@ from pathlib import Path
 
 FORMAT = 'qsb-chunk-v1'
 DEFAULT_CHUNK_BYTES = 48 * 1024          # 64 KiB of base64 per call
-MIN_CHUNK_BYTES, MAX_CHUNK_BYTES = 1024, 1024 * 1024
+# exec-pod cuts stdout at 1 MiB (docs.runpod.io/api-reference-v2/pods/run-a-command-in-a-pod).
+# 512 KiB of raw bytes prints about 709 KB (base64 plus line breaks and the two marker lines).
+MIN_CHUNK_BYTES, MAX_CHUNK_BYTES = 1024, 512 * 1024
 
 
 class ExportError(Exception):

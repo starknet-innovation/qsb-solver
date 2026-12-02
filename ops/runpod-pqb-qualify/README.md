@@ -167,7 +167,10 @@ receipt and logs with the commit.
 ## Operator procedure
 
 Nothing below authorizes the launch, the spend or the export; see the first paragraph.
-`RUN` is a new directory such as `ops/runpod-pqb-qualify/runs/<date>-sm89`.
+`RUN` is a new directory such as `ops/runpod-pqb-qualify/runs/<date>-sm89`. The complete,
+step-by-step sm89 sequence (staging branch and tags, local rehearsal, launch, polling, collection,
+deletion, abort branches and known gaps) is the
+[Phase 3 run book](../../docs/pqb/sm89-phase3-runbook.md).
 
 1. **Locally, commit A.** Put the CI build's `binding.json` and `oci-identity.json` in `RUN`, then:
 
@@ -181,7 +184,8 @@ Nothing below authorizes the launch, the spend or the export; see the first para
 
    ```
    python3 ops/runpod-pqb-qualify/stage_inputs.py plan --commit A --binding RUN/binding.json \
-       --oci-identity RUN/oci-identity.json --gate-sums RUN/gate-SHA256SUMS RUN/fetch-plan.json
+       --oci-identity RUN/oci-identity.json --gate-sums RUN/gate-SHA256SUMS \
+       --baseline RUN/baseline/grind RUN/fetch-plan.json
    # prints plan-sha256 P on stderr; check: sha256sum RUN/fetch-plan.json
    git add RUN/fetch-plan.json && git commit && git push   # B = git rev-parse HEAD
    ```
@@ -201,34 +205,45 @@ python3 -I -c 'import hashlib,sys,urllib.request as u;c,h,o=sys.argv[1:4];b=u.ur
    python3 -I /root/fetch_inputs.py --commit A --plan RUN/fetch-plan.json --plan-commit B \
        --plan-sha256 P /root/qsb
    ```
-5. **Pod, run**, detached so that it outlives the `exec-pod` call (its output goes to `OUTDIR`):
+5. **Pod, run**, detached so that it outlives the `exec-pod` call (its output goes to `OUTDIR`).
+   The runner turns SIGHUP and SIGTERM into a failed run (it installs its own handlers, which
+   override `nohup`), so start it in its own session with `setsid` (inside `["sh", "-c", …]`):
 
    ```
-   nohup python3 -I /root/qsb/tools/run_in_pod.py --fetch-receipt /root/qsb/fetch-receipt.json \
+   setsid nohup python3 -I /root/qsb/tools/run_in_pod.py --fetch-receipt /root/qsb/fetch-receipt.json \
        --plan-sha256 P --source-commit A --inputs /root/qsb/inputs --baseline BASELINE \
        --baseline-sha256 HEX --deadline EPOCH --image-ref REF@sha256:HEX --cuda-arch 89 \
-       /root/result > /root/run.log 2>&1 &
+       /root/result > /root/run.log 2>&1 < /dev/null &
    ```
 6. **Export** with `/root/qsb/tools/export_chunks.py` as below, once `/root/result/exit-code.txt`
    exists, then delete the pod and verify the deletion (CONTROLLER.md).
 
 ## Export procedure
 
-`exec-pod` allows one command per call, at most 25 s, with limited output.
+`exec-pod` allows one command per call, waits at most 25 s, and caps stdout at 1 MiB (cut with
+`truncated=true` beyond that; docs.runpod.io, run-a-command-in-a-pod, read 2 December 2026).
+Use `--chunk-bytes 393216` for every index: each call prints about 532 KB, half the cap, and 14
+calls carry a 5 MB result instead of 105 at the default.
 
-1. `python3 -I /root/qsb/tools/export_chunks.py OUTDIR --index 0` (default `--chunk-bytes 49152`, about 66 KB of output).
+1. `python3 -I /root/qsb/tools/export_chunks.py OUTDIR --index 0 --chunk-bytes 393216`.
    The first call verifies `SHA256SUMS` and writes `OUTDIR.tar.gz` and `OUTDIR.tar.gz.sha256` once,
    deterministically. Its header line gives `total`.
 2. `cat OUTDIR.tar.gz.sha256` once, separately.
-3. Indices `1 … total-1`, same `--chunk-bytes`. Save each call's output verbatim.
+3. Indices `1 … total-1`, same `--chunk-bytes`. Keep each call's result as it arrives: the
+   exec-pod JSON, or the file Claude Code saves a large tool result to (its `tool-results`
+   folder). `reassemble.py` finds chunks inside JSON strings too; every hash check still applies.
+   A small last chunk arrives inline and must be saved by hand; the hashes catch copying errors.
 4. Locally: `python3 reassemble.py --out NEW_DIR --archive-sha256 HEX capture-*.txt`. It refuses a
    missing, corrupted or foreign chunk, keeps `NEW_DIR.tar.gz`, extracts by hand (regular files and
    directories only) and checks `SHA256SUMS`.
 
 A stale `OUTDIR.tar.gz.partial` (interrupted call) is never overwritten: inspect and remove it by
-hand. A 5 MB incompressible directory makes 102 chunks; local export and reassembly take seconds,
-so the transfer time is dominated by `exec-pod` round trips, which must be measured in the
-rehearsal.
+hand. Local rehearsal, 2 December 2026 (5.06 MB incompressible archive): 13 chunks at 393216,
+export about 0.06 s per call, reassembly about 0.2 s, byte-identical result; missing, conflicting,
+truncated and wrong-archive-hash captures all refused. Estimated over exec-pod from the 2 December
+session's call timings: about 46 s typical, 2.2 min slow, within the 600 s collection margin
+(at the 49152 default: 5.7 min typical, 16 min slow). No real exec-pod transfer has been timed.
+Record: [`docs/pqb/evidence/sm89-phase2-2026-12-02/`](../../docs/pqb/evidence/sm89-phase2-2026-12-02/).
 
 ## Deviations from the AWS harness (recorded in `result.json`)
 
