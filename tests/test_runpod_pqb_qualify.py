@@ -371,6 +371,13 @@ class RunnerTest(unittest.TestCase):
         self.assertIn('not the expected RTX 4090, sm_89', steps['environment']['error'])
         self.assertIn('A10G', (self.out / 'environment/gpu.csv').read_text())   # GPU identity retained
 
+    def test_the_start_check_reserves_the_environment_steps_own_time(self):
+        # After the environment step uses its worst case, the gate's own check must still pass.
+        gate_needs = pod.GATE_OUTER_SECONDS + pod.UNITS_MIN_REMAINING + pod.COMPARE_MIN_REMAINING
+        self.assertEqual(pod.START_MIN_REMAINING - pod.ENVIRONMENT_MAX_SECONDS, gate_needs)
+        self.assertGreaterEqual(pod.ENVIRONMENT_MAX_SECONDS,
+                                2 * pod.NVIDIA_SMI_SECONDS + pod.ARCHITECTURE_GUARD_SECONDS)
+
     def test_the_worker_architecture_guard_must_agree(self):
         # nvidia-smi's identity row says 8.9, but the worker's own guard query sees an 8.6 device.
         os.environ['FAKE_GUARD_CAP'] = '8.6'

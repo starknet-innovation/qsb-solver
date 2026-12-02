@@ -28,15 +28,15 @@ The deadline is one fixed epoch, used by both the controller and the runner. It 
 | Constraint | Source | Seconds |
 |---|---|---|
 | Controller deadline from reservation | plan, Phase 3 | 5,400 (90 min) |
-| Runner refuses to start with less than | `run_in_pod.py:57` `START_MIN_REMAINING` = 180 + 3,200 + 270 | 3,650 |
+| Runner refuses to start with less than | `run_in_pod.py` `START_MIN_REMAINING` = 210 (environment step: 2 × 60 s nvidia-smi, 60 s architecture guard, 30 s hashing) + 180 + 3,200 + 270 | 3,860 |
 | plus the collection margin | `run_in_pod.py:58` `DEFAULT_COLLECT_MARGIN` | 600 |
-| **Runner must start no later than** | `DEADLINE − 4,250` | **≈ 19 min after `DEADLINE` is computed** |
+| **Runner must start no later than** | `DEADLINE − 4,460` | **≈ 15.5 min after `DEADLINE` is computed** |
 | Units step outer bound | `run_in_pod.py:53` | 3,100 |
 | Comparison ends by | `DEADLINE − 600 − 90` (`run_in_pod.py:442-443`) | — |
 | Export, verify and delete | the 600 s collection margin | 600 |
 
-Reserve, create, image pull, bootstrap and fetch must all fit in those first ~19 minutes. If the
-pod is not ready to start the runner by `DEADLINE − 4,250`, abort (see [Abort branches](#9-abort-and-failure-branches)): the
+Reserve, create, image pull, bootstrap and fetch must all fit in those first ~15.5 minutes. If the
+pod is not ready to start the runner by `DEADLINE − 4,460`, abort (see [Abort branches](#9-abort-and-failure-branches)): the
 runner would refuse anyway, and the run is not restarted with a longer deadline.
 
 ## 1. Preconditions and authorizations
@@ -320,7 +320,7 @@ alone does not protect it; `setsid` puts it outside the `exec-pod` session:
 
 `--deadline` is the same `DEADLINE` epoch as the controller's. `--collect-margin` is left at its
 600 s default (minimum 300, `run_in_pod.py:575`). Record the call time; it must be before
-`DEADLINE − 4,250`.
+`DEADLINE − 4,460`.
 
 5e. Poll every few minutes (read-only; no shell needed):
 
@@ -438,7 +438,7 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
 | `reserve` refuses (exit 2) | Nothing changed; fix the cause (name exists, cap, deadline). Do not create. |
 | `create-pod` errors, times out or is unclear | `unknown`; **never retry**. `reconcile` (exit 3 = pending; rerun at/after `DEADLINE` until 0). A second attempt needs a new launch id and name, fits the same $5 ledger only if the cap still allows it, and needs the operator's explicit decision under authorization 4. |
 | `attach` refuses | Nothing attached; the watcher still deletes by exact name at the deadline. Check the id with `get-pod`; if it is right but misnamed, delete it in the console, then `reconcile`. |
-| Pod not ready, bootstrap or fetch fails, or runner cannot start by `DEADLINE − 4,250` | `delete`, `reconcile` to 0. Retain outputs and `fetch.log`. No restart with a longer deadline. |
+| Pod not ready, bootstrap or fetch fails, or runner cannot start by `DEADLINE − 4,460` | `delete`, `reconcile` to 0. Retain outputs and `fetch.log`. No restart with a longer deadline. |
 | Runner exit 2 (no marker) | Capture `/root/run.log` via `exec-pod`, then `delete`, `reconcile`. |
 | Runner exit 1 | Still collect (§6): failed runs keep their receipts. Then delete, reconcile. Report the failed step. |
 | Runner died without `exit-code.txt` | `export_chunks.py` refuses an unfinished directory. Capture `result.json`, `run.log` and the step logs with `cat` (unhashed), mark collection incomplete, delete, reconcile. |
@@ -478,7 +478,7 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
    `--image-ref` must equal the gate `oci-identity.json` digest or the run fails. RunPod reports
    the configured reference, not the pulled bytes; a by-digest pull is content-addressed, and
    `binding.json` binds the installed files.
-8. **Start-time window.** With a 90-minute deadline the runner must start within about 19 minutes
+8. **Start-time window.** With a 90-minute deadline the runner must start within about 15.5 minutes
    of reservation (§0). Image pull time on RunPod for this image is unmeasured.
 9. **Consumer replay command.** No command in this repository runs the qsb-app replay; it depends
    on the authorization-3 branch.

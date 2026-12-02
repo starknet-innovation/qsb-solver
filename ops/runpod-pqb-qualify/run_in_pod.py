@@ -63,7 +63,12 @@ UNITS_OUTER_SECONDS = 3100                   # host-pqb-final-image.sh, stage "a
 UNITS_MIN_REMAINING = 3200
 COMPARE_SAFETY_SECONDS = 90                  # host-pqb-ranked-comparison.sh
 COMPARE_MIN_REMAINING = 270                  # its 180 s minimum plus the 90 s safety
-START_MIN_REMAINING = GATE_OUTER_SECONDS + UNITS_MIN_REMAINING + COMPARE_MIN_REMAINING
+NVIDIA_SMI_SECONDS = 60
+# The environment step's own worst case after its start check: two nvidia-smi queries, the worker
+# architecture guard, and 30 s for hashing the worker and inputs. Reserved up front so a run that
+# passes the start check is never refused at the gate for time the environment step used.
+ENVIRONMENT_MAX_SECONDS = 2 * NVIDIA_SMI_SECONDS + ARCHITECTURE_GUARD_SECONDS + 30
+START_MIN_REMAINING = ENVIRONMENT_MAX_SECONDS + GATE_OUTER_SECONDS + UNITS_MIN_REMAINING + COMPARE_MIN_REMAINING
 DEFAULT_COLLECT_MARGIN = 600                 # chunked export and pod deletion after the runner exits
 KILL_GRACE_SECONDS = 10
 
@@ -273,7 +278,8 @@ class Runner:
 
     def query(self, args):
         try:
-            done = subprocess.run([self.nvidia_smi] + args, capture_output=True, text=True, timeout=60)
+            done = subprocess.run([self.nvidia_smi] + args, capture_output=True, text=True,
+                                  timeout=NVIDIA_SMI_SECONDS)
         except (OSError, subprocess.SubprocessError) as error:
             raise StepFailed('nvidia-smi %s failed: %s' % (' '.join(args), type(error).__name__))
         return done

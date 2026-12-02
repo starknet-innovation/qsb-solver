@@ -189,8 +189,9 @@ The operator's step-by-step commands, receipts, abort branches and the gaps stil
 - **Time and cost:** on A10G each full unit took about 500 s. The 4090 should be faster, but
   budget for A10G time: 14 cases plus 3 units plus 18 comparison samples is under 1 hour.
   - Hard deadline: 90 minutes from creation (fixed at `reserve`, just before the create call).
-    The runner refuses to start with less than 3,650 s plus its 600 s collection margin left, so
-    reserve, create, image pull and fetch must finish within about 19 minutes.
+    The runner refuses to start with less than 3,860 s (its environment checks, the gate, the units
+    and the comparison) plus its 600 s collection margin left, so reserve, create, image pull and
+    fetch must finish within about 15.5 minutes.
   - Proposed cap: **$5**, about 5.6 h at $0.89/h. That covers one failed launch and setup
     overhead.
   - Track the balance before and after; it is not an invoice.

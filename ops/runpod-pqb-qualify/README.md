@@ -34,7 +34,8 @@ Stops at the first failure. The image under test is installed at `/opt/qsb-pqb` 
 `qualify_image.py` and `compare_ranked.py` import it from there).
 
 1. **environment**: first binds the controller to its commit (see [Self-binding](#self-binding)),
-   before `nvidia-smi` or any child process. Then refuses unless the fixed deadline leaves 3,650 s plus the collection margin
+   before `nvidia-smi` or any child process. Then refuses unless the fixed deadline leaves 3,860 s (210 s for this step's own nvidia-smi
+   queries, architecture guard and hashing, then the gate, units and comparison) plus the collection margin
    (default 600 s). Records `nvidia-smi -q`, the `name,uuid,driver_version,compute_cap,clocks.max.sm,power.limit`
    query, the installed `binding.json`/`build-receipt.json`, every worker file hash and the baseline
    hash. Requires exactly one GPU whose compute capability and name match `--cuda-arch`
