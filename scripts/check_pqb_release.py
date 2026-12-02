@@ -81,7 +81,7 @@ def replay_rows(evidence, manifest):
     return rows
 
 
-def check(app, commit, evidence, proposal_path, out):
+def check(app, commit, evidence, proposal_path, out, cuda_arch='86'):
     app, evidence, proposal_path, out = (p.resolve() for p in (app, evidence, proposal_path, out))
     if out.is_relative_to(ROOT) or out.is_relative_to(app):
         raise ValueError('Keep working evidence outside both checkouts')
@@ -90,7 +90,8 @@ def check(app, commit, evidence, proposal_path, out):
     if git('rev-parse', 'HEAD') != commit or git('status', '--porcelain'):
         raise ValueError('Consumer must be clean and pinned')
     proposal = json.loads(proposal_path.read_bytes())
-    if proposal != prepare(evidence, proposal['binding']['reviewedSourceCommit']):
+    # The architecture is the caller's explicit expectation (default sm86), never the proposal's own target.
+    if proposal != prepare(evidence, proposal['binding']['reviewedSourceCommit'], cuda_arch):
         raise ValueError('Proposal differs from verified evidence/source')
     if (app / 'contracts/pqb-ranked-v2.json').read_bytes() != subprocess.check_output([
             'git', '-C', str(ROOT), 'show', proposal['solver']['solverCommit'] + ':contracts/pqb-ranked-v2.json']):
@@ -127,5 +128,6 @@ if __name__ == '__main__':
     parser.add_argument('evidence', type=Path)
     parser.add_argument('proposal', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--cuda-arch', default='86', choices=['86', '89'])
     args = parser.parse_args()
-    raise SystemExit(check(args.consumer, args.commit, args.evidence, args.proposal, args.output))
+    raise SystemExit(check(args.consumer, args.commit, args.evidence, args.proposal, args.output, args.cuda_arch))

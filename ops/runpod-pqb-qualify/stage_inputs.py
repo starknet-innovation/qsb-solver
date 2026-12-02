@@ -1,25 +1,39 @@
-"""Stage the public qualification inputs from a checkout, and write their input manifest.
+"""Write the committed inputs for a RunPod qualification: the gate checksums and the fetch plan.
 
-    python3 stage_inputs.py --repo CHECKOUT --binding binding.json --oci-identity oci-identity.json \
-        INPUTS [--manifest-out FILE]
+Runs locally. Two modes, in two commits, because a file cannot name the commit that contains it:
 
-INPUTS (must not exist) gets the same layout the AWS harness mounts from /opt/qsb-pqb-final:
+    # 1. after committing nothing yet: binding.json and oci-identity.json (from the CI build
+    #    artifact) are in RUN_DIR; write the gate inventory beside them, then commit and push (A)
+    python3 stage_inputs.py gate-sums --binding RUN_DIR/binding.json \
+        --oci-identity RUN_DIR/oci-identity.json RUN_DIR/gate-SHA256SUMS
 
-    gate/        the native gate inventory qualify_image.verify_gate accepts, plus gate/SHA256SUMS
-    comparison/  compare_ranked.py
+    # 2. read every listed file from commit A (git show, never the working tree), write the plan,
+    #    then commit and push it (B). Its SHA-256 is printed on stderr.
+    python3 stage_inputs.py plan --commit A --binding RUN_DIR/binding.json \
+        --oci-identity RUN_DIR/oci-identity.json --gate-sums RUN_DIR/gate-SHA256SUMS RUN_DIR/fetch-plan.json
 
-The gate file list mirrors scripts/check_pqb_final.reviewed_gate. The manifest is a SHA256SUMS
-listing of every file under INPUTS. Run this locally to produce the manifest that gets committed
-and reviewed; run it again in the pod from a clone at that commit, and run_in_pod.py refuses
-unless the staged bytes equal the committed manifest. Python stdlib only; no network.
+All paths given to these modes are repository paths (relative to --repo, default the current
+directory). The plan lists every file the pod needs, with the repository path it is fetched from,
+its path in the fetched tree and its SHA-256 at commit A:
+
+    inputs/gate/         the native gate inventory qualify_image.verify_gate accepts (the file list
+                         mirrors scripts/check_pqb_final.reviewed_gate), plus gate/SHA256SUMS
+    inputs/comparison/   compare_ranked.py
+    tools/               run_in_pod.py, export_chunks.py, fetch_inputs.py
+
+fetch_inputs.py fetches exactly these bytes into the pod; run_in_pod.py refuses unless its own file
+and every input equal the plan. Python stdlib plus the local git CLI; no network.
 """
 import argparse
 import hashlib
 import json
-import shutil
+import re
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+PLAN_FORMAT = 'qsb-pqb-runpod-fetch-plan-v1'
+REPOSITORY = 'starknet-innovation/qsb-solver'
 GATE_SOURCES = {
     'qualify_all.py': 'research/pqb-ranked/measure/qualify_all.py',
     'qualify_image.py': 'research/pqb-ranked/measure/qualify_image.py',
@@ -31,70 +45,115 @@ GATE_SOURCES = {
 }
 FIXTURES = 'research/pqb-ranked/tests/fixtures'
 COMPARISON = 'research/pqb-ranked/measure/compare_ranked.py'
+TOOLS = {
+    'tools/run_in_pod.py': 'ops/runpod-pqb-qualify/run_in_pod.py',
+    'tools/export_chunks.py': 'ops/runpod-pqb-qualify/export_chunks.py',
+    'tools/fetch_inputs.py': 'ops/runpod-pqb-qualify/fetch_inputs.py',
+}
+RESERVED = ('plan.json', 'fetch-receipt.json')      # written by fetch_inputs.py itself
+COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for block in iter(lambda: stream.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
+def safe_path(value, what='path'):
+    """A relative POSIX path with no empty, '.', '..' or backslash components; returned unchanged."""
+    if not isinstance(value, str) or not value or '\\' in value or '\0' in value:
+        raise ValueError('unsafe %s: %r' % (what, value))
+    parts = value.split('/')
+    if PurePosixPath(value).is_absolute() or any(p in ('', '.', '..') for p in parts):
+        raise ValueError('unsafe %s: %r' % (what, value))
+    return value
 
 
-def listing(root, exclude=()):
-    """SHA256SUMS text over every regular file under root, sorted; symlinks are refused."""
-    root = Path(root)
-    rows = []
-    for path in sorted(root.rglob('*')):
-        rel = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            raise ValueError('symlink in staged inputs: ' + rel)
-        if path.is_file() and rel not in exclude:
-            rows.append('%s  %s\n' % (sha256(path), rel))
-    return ''.join(rows)
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
 
 
-def write_gate_sums(gate):
-    (Path(gate) / 'SHA256SUMS').write_text(listing(gate, exclude=('SHA256SUMS',)))
+def git_reader(repo, commit):
+    """read(repo_path) -> bytes of that path at commit, from the local repository."""
+    def read(path):
+        done = subprocess.run(['git', '-C', str(repo), 'show', '%s:%s' % (commit, safe_path(path))],
+                              capture_output=True, timeout=60)
+        if done.returncode:
+            raise ValueError('%s is not in commit %s: %s' % (path, commit, done.stderr.decode(errors='replace')[:200]))
+        return done.stdout
+    return read
 
 
-def stage(repo, binding, oci_identity, inputs, comparison_script=None):
-    """Copy the inputs; return the manifest text. comparison_script overrides only for tests."""
-    repo, inputs = Path(repo), Path(inputs)
-    inputs.mkdir()                                   # never merge into an existing staging directory
-    gate = inputs / 'gate'
-    (gate / 'fixtures').mkdir(parents=True)
-    for name, source in GATE_SOURCES.items():
-        shutil.copyfile(repo / source, gate / name)
-    expected = json.loads((gate / 'expected.json').read_text())
-    for name in expected['fixtures']:
-        if Path(name).name != name:
-            raise ValueError('unsafe fixture name: ' + name)
-        shutil.copyfile(repo / FIXTURES / name, gate / 'fixtures' / name)
-    shutil.copyfile(binding, gate / 'binding.json')
-    shutil.copyfile(oci_identity, gate / 'oci-identity.json')
-    write_gate_sums(gate)
-    (inputs / 'comparison').mkdir()
-    shutil.copyfile(comparison_script or repo / COMPARISON, inputs / 'comparison' / 'compare_ranked.py')
-    return listing(inputs)
+def tree_reader(repo):
+    """read(repo_path) -> bytes from the working tree (gate-sums mode only)."""
+    def read(path):
+        return (Path(repo) / safe_path(path)).read_bytes()
+    return read
 
 
-def main():
+def gate_entries(read, binding, oci_identity):
+    """[(name inside gate/, repo path)] for every gate file except SHA256SUMS."""
+    rows = list(GATE_SOURCES.items())
+    expected = json.loads(read(GATE_SOURCES['expected.json']))
+    for name in sorted(expected['fixtures']):
+        if PurePosixPath(name).name != name:
+            raise ValueError('unsafe fixture name: %r' % name)
+        rows.append(('fixtures/' + safe_path(name, 'fixture name'), FIXTURES + '/' + name))
+    rows.append(('binding.json', safe_path(binding, 'binding path')))
+    rows.append(('oci-identity.json', safe_path(oci_identity, 'oci-identity path')))
+    return sorted(rows)
+
+
+def gate_sums(read, binding, oci_identity):
+    """The gate/SHA256SUMS text over every other gate file, sorted by name."""
+    return ''.join('%s  %s\n' % (sha256_bytes(read(source)), name)
+                   for name, source in gate_entries(read, binding, oci_identity))
+
+
+def build_plan(commit, binding, oci_identity, gate_sums_path, read):
+    """The fetch plan text (canonical JSON). read(repo_path) returns the bytes at commit."""
+    if not COMMIT.fullmatch(commit):
+        raise ValueError('commit must be 40 lowercase hex characters')
+    entries = [('inputs/gate/' + name, source) for name, source in gate_entries(read, binding, oci_identity)]
+    entries.append(('inputs/gate/SHA256SUMS', safe_path(gate_sums_path, 'gate sums path')))
+    entries.append(('inputs/comparison/compare_ranked.py', COMPARISON))
+    entries.extend(TOOLS.items())
+    files = []
+    for path, source in sorted(entries):
+        safe_path(path)
+        files.append(dict(path=path, repoPath=safe_path(source, 'repository path'), sha256=sha256_bytes(read(source))))
+    paths = [f['path'] for f in files]
+    if len(set(paths)) != len(paths) or set(paths) & set(RESERVED):
+        raise ValueError('duplicate or reserved path in the plan')
+    # The committed gate inventory must describe the gate bytes at this commit.
+    want = gate_sums(read, binding, oci_identity)
+    if read(gate_sums_path).decode() != want:
+        raise ValueError('%s does not match the gate files at %s; regenerate it with gate-sums' % (gate_sums_path, commit))
+    plan = dict(format=PLAN_FORMAT, repository=REPOSITORY, sourceCommit=commit, files=files)
+    return json.dumps(plan, indent=1, sort_keys=True) + '\n'
+
+
+def write_new(path, text):
+    with open(path, 'x') as stream:
+        stream.write(text)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--repo', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=True)
-    parser.add_argument('--oci-identity', type=Path, required=True)
-    parser.add_argument('--manifest-out', type=Path)
-    parser.add_argument('inputs', type=Path)
-    args = parser.parse_args()
-    manifest = stage(args.repo, args.binding, args.oci_identity, args.inputs)
-    if args.manifest_out:
-        with args.manifest_out.open('x') as stream:
-            stream.write(manifest)
-    else:
-        sys.stdout.write(manifest)
-    print('manifest-sha256 ' + hashlib.sha256(manifest.encode()).hexdigest(), file=sys.stderr)
+    modes = parser.add_subparsers(dest='mode', required=True)
+    sums = modes.add_parser('gate-sums', help='write the gate SHA256SUMS from the working tree')
+    plan = modes.add_parser('plan', help='write the fetch plan from a commit')
+    for sub in (sums, plan):
+        sub.add_argument('--repo', type=Path, default=Path('.'))
+        sub.add_argument('--binding', required=True, help='repository path of the candidate binding.json')
+        sub.add_argument('--oci-identity', required=True, help='repository path of oci-identity.json')
+        sub.add_argument('out', type=Path, help='file to create (must not exist)')
+    plan.add_argument('--commit', required=True, help='commit A, containing every listed file')
+    plan.add_argument('--gate-sums', required=True, help='repository path of the committed gate SHA256SUMS')
+    args = parser.parse_args(argv)
+    if args.mode == 'gate-sums':
+        write_new(args.out, gate_sums(tree_reader(args.repo), args.binding, args.oci_identity))
+        return 0
+    text = build_plan(args.commit, args.binding, args.oci_identity, args.gate_sums, git_reader(args.repo, args.commit))
+    write_new(args.out, text)
+    print('plan-sha256 ' + sha256_bytes(text.encode()), file=sys.stderr)
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

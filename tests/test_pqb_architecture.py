@@ -67,9 +67,9 @@ class VerifyBuildArchitecture(unittest.TestCase):
 
     def test_matching_architecture_passes(self):
         build.check_binding(self.binding('86'), self.COMMIT)            # default stays sm86
-        build.check_flags({'flags': SM86_FLAGS})
+        build.check_flags({'flags': SM86_FLAGS, 'cudaArchitecture': '86'})
         build.check_binding(self.binding('89'), self.COMMIT, '89')
-        build.check_flags({'flags': SM89_FLAGS}, '89')
+        build.check_flags({'flags': SM89_FLAGS, 'cudaArchitecture': '89'}, '89')
 
     def test_mismatched_architecture_is_rejected_both_ways(self):
         for artifact, expected in (('86', '89'), ('89', '86')):
@@ -78,12 +78,23 @@ class VerifyBuildArchitecture(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Installed binding differs'):
                     build.check_binding(self.binding(artifact), self.COMMIT, expected)
                 with self.assertRaisesRegex(ValueError, 'Compiler flags differ'):
-                    build.check_flags({'flags': flags}, expected)
+                    build.check_flags({'flags': flags, 'cudaArchitecture': expected}, expected)
+                with self.assertRaisesRegex(ValueError, 'Build receipt architecture differs'):
+                    build.check_flags({'flags': flags, 'cudaArchitecture': artifact}, expected)
         # An sm89 artifact cannot pass the default (sm86) verification by claiming its own arch.
         with self.assertRaises(ValueError):
             build.check_binding(self.binding('89'), self.COMMIT)
         with self.assertRaises(ValueError):
-            build.check_flags({'flags': SM89_FLAGS})
+            build.check_flags({'flags': SM89_FLAGS, 'cudaArchitecture': '89'})
+
+    def test_receipt_architecture_must_agree_with_flags_and_expectation(self):
+        # Flags and binding say sm89, but the receipt's own field says sm86 (or is missing).
+        for claimed in ('86', None, '8.9'):
+            receipt = {'flags': SM89_FLAGS}
+            if claimed is not None:
+                receipt['cudaArchitecture'] = claimed
+            with self.subTest(claimed=claimed), self.assertRaisesRegex(ValueError, 'Build receipt architecture differs'):
+                build.check_flags(receipt, '89')
 
     def test_unsupported_expected_architecture_is_refused_before_any_output(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -186,3 +197,27 @@ class ComparisonArchitectureTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.compare.compare(Path(tmp), Path(tmp), result, 0, sha, '89')
             self.assertFalse(result.exists())
+
+
+class ReleaseCheckArchitecture(unittest.TestCase):
+    """check_pqb_release.py re-derives the proposal with the caller's architecture, default sm86."""
+
+    def test_the_expected_architecture_is_forwarded_to_prepare(self):
+        import subprocess
+        from unittest import mock
+        import check_pqb_release as release
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / 'app'
+            app.mkdir()
+            git = ['git', '-C', str(app), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+            subprocess.run(git[:3] + ['init', '-q'], check=True)
+            subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+            commit = subprocess.check_output(['git', '-C', str(app), 'rev-parse', 'HEAD'], text=True).strip()
+            proposal = Path(temp) / 'proposal.json'
+            proposal.write_text(json.dumps({'binding': {'reviewedSourceCommit': 'b' * 40}}))
+            for args, want in (((), '86'), (('89',), '89')):
+                seen = []
+                with mock.patch.object(release, 'prepare', lambda e, c, a='86': seen.append(a) or {}):
+                    with self.subTest(arch=want), self.assertRaisesRegex(ValueError, 'Proposal differs'):
+                        release.check(app, commit, Path(temp), proposal, Path(temp) / 'out', *args)
+                self.assertEqual(seen, [want])
