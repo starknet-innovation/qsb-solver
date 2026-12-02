@@ -1,20 +1,26 @@
 """Run the existing PQB native qualification inside one RunPod pod. One-shot; never resumes.
 
-    python3 run_in_pod.py --inputs DIR --manifest FILE --manifest-sha256 HEX \
+    python3 -I FETCHED/tools/run_in_pod.py --fetch-receipt FETCHED/fetch-receipt.json \
+        --plan-sha256 HEX --source-commit HEX40 --inputs FETCHED/inputs \
         --baseline FILE --baseline-sha256 HEX --deadline EPOCH \
-        --image-ref REGISTRY/NAME@sha256:HEX --source-commit HEX40 \
-        [--source-checkout DIR] [--cuda-arch 86|89] [--collect-margin SECONDS] OUTDIR
+        --image-ref REGISTRY/NAME@sha256:HEX [--cuda-arch 86|89] [--collect-margin SECONDS] OUTDIR
+
+FETCHED is the tree fetch_inputs.py wrote from the committed fetch plan. Before anything else the
+runner binds itself to it: the receipt and plan.json must be for --source-commit and hash to
+--plan-sha256, this very file must be FETCHED/tools/run_in_pod.py with the planned SHA-256, --inputs
+must be FETCHED/inputs, and every file under FETCHED must equal the plan (none missing, extra or
+changed). An edited or relocated controller therefore cannot attribute its result to the commit.
 
 A pod is itself a container, so the Docker-based ops/aws-gpu-execution/host-pqb-*.sh wrappers
 cannot run there. This runner executes the same committed programs directly, in order, and stops
 at the first failure:
 
-  1. environment  record nvidia-smi, the installed image binding/receipt, every worker file hash,
-                  the baseline hash and the input manifest check; refuse a short deadline
+  1. environment  bind the controller and inputs to the fetched plan (above); record nvidia-smi, the installed image binding/receipt, every worker file hash,
+                  and the baseline hash; refuse a short deadline
   2. gate         run_measure.py --correctness-only on the 14 committed cases
   3. units        qualify_all.py: three production units, each re-running the gate first
   4. comparison   compare_ranked.py: three interleaved pairs per stage against the baseline
-  5. reverify     the input manifest, worker files and baseline again (also after a failure)
+  5. reverify     the fetched tree, worker files and baseline again (also after a failure)
 
 Then it writes result.json, exit-code.txt and SHA256SUMS over the whole output directory. It exits
 0 only if every step passed. OUTDIR must not exist: it is the one-shot marker. Every exit after the
@@ -57,14 +63,30 @@ COMPARISON_STAGES = ('pin', 'round0', 'round1')
 CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH', re.I)
 RECORDED_ENV = ('RUNPOD_POD_ID', 'RUNPOD_DC_ID', 'RUNPOD_GPU_COUNT', 'RUNPOD_CPU_COUNT',
                 'CUDA_VERSION', 'NVIDIA_VISIBLE_DEVICES')
+# Ambient runtime settings that change GPU or process behaviour reach every child, so their values
+# are recorded (credential-like names excluded); those that skew timing or inject code are refused.
+RUNTIME_ENV_PREFIXES = ('CUDA_', 'NVIDIA_', '__NV', '__GL', 'LD_', 'OMP_', 'MALLOC_')
+REFUSED_RUNTIME_ENV = ('CUDA_LAUNCH_BLOCKING', 'CUDA_INJECTION64_PATH', 'CUDA_DEVICE_WAITS_ON_EXCEPTION',
+                       'CUDA_ENABLE_COREDUMP_ON_EXCEPTION', 'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH_FORCE')
 HEX64 = re.compile(r'[0-9a-f]{64}')
+REPOSITORY = 'starknet-innovation/qsb-solver'          # fetch_inputs.REPOSITORY
+PLAN_FORMAT = 'qsb-pqb-runpod-fetch-plan-v1'           # stage_inputs.PLAN_FORMAT
+RECEIPT_FORMAT = 'qsb-pqb-runpod-fetch-receipt-v1'     # fetch_inputs.RECEIPT_FORMAT
+FETCH_RESERVED = ('plan.json', 'fetch-receipt.json')   # written by fetch_inputs.py, not listed in the plan
+CONTROLLER = 'tools/run_in_pod.py'
 
 DEVIATIONS = [
     dict(aws='--network none during compute', runpod='The pod has network access throughout',
-         mitigation='Network used only to clone public inputs; credential-like environment names are '
+         mitigation='Network used only to fetch the committed public inputs and tools by commit and SHA-256 '
+                    '(fetch_inputs.py); credential-like environment names are '
                     'recorded and removed from child processes'),
     dict(aws='Read-only root, dropped capabilities, no-new-privileges', runpod='Writable container root',
-         mitigation='Input manifest, every worker file and the baseline are hash-verified before and after'),
+         mitigation='Fetched inputs and tools (against the committed plan), every worker file and the baseline '
+                    'are hash-verified before and after'),
+    dict(aws='Committed controller run from a clean checkout of the reviewed commit',
+         runpod='No Git in the image; controller and inputs fetched over HTTPS from the public repository',
+         mitigation='The runner refuses unless its own file is the fetched tools/run_in_pod.py with the SHA-256 '
+                    'the committed plan lists for --source-commit; the fetch receipt is recorded'),
     dict(aws='Image loaded from an attested OCI archive copied to the host',
          runpod='Image pulled by the pod from a registry by digest',
          mitigation='Digest recorded and compared with the gate oci-identity.json; binding.json hashes '
@@ -130,19 +152,6 @@ def tree_hashes(root):
     return out
 
 
-def parse_sums(text):
-    rows = {}
-    for line in text.splitlines():
-        digest, sep, name = line.partition('  ')
-        if (not sep or not HEX64.fullmatch(digest) or not name or name in rows
-                or Path(name).is_absolute() or '..' in Path(name).parts):
-            raise StepFailed('invalid manifest line: %r' % line[:200])
-        rows[name] = digest
-    if not rows:
-        raise StepFailed('empty manifest')
-    return rows
-
-
 def inside(path, root):
     path, root = Path(path).resolve(), Path(root).resolve()
     return path == root or root in path.parents
@@ -159,16 +168,19 @@ def comparison_compatibility(source, baseline_sha, cuda_arch):
 
 
 class Runner:
-    def __init__(self, *, inputs, manifest, manifest_sha256, baseline, baseline_sha256, deadline, image_ref,
-                 source_commit, out, source_checkout=None, cuda_arch='86', collect_margin=DEFAULT_COLLECT_MARGIN,
+    def __init__(self, *, inputs, fetch_receipt, plan_sha256, baseline, baseline_sha256, deadline, image_ref,
+                 source_commit, out, cuda_arch='86', collect_margin=DEFAULT_COLLECT_MARGIN, controller=None,
                  worker=WORKER, nvidia_smi='nvidia-smi', python=sys.executable, now=time.time,
                  test_gate_env=None, allow_emulated_gate=False):
-        self.inputs, self.manifest = Path(inputs).resolve(), Path(manifest).resolve()
-        self.manifest_sha256, self.baseline_sha256 = manifest_sha256, baseline_sha256
+        self.inputs = Path(inputs).resolve()
+        self.fetch_receipt = Path(fetch_receipt).absolute()
+        self.fetched = self.fetch_receipt.parent.resolve()
+        self.plan_sha256, self.baseline_sha256 = plan_sha256, baseline_sha256
+        # The file this process is running. Tests inject a path; the CLI never does.
+        self.controller = Path(controller if controller is not None else __file__).absolute()
         self.baseline = Path(baseline).resolve()
         self.deadline, self.image_ref, self.source_commit = int(deadline), image_ref, source_commit
         self.out = Path(out).absolute()
-        self.source_checkout = Path(source_checkout).resolve() if source_checkout else None
         self.cuda_arch, self.collect_margin = cuda_arch, int(collect_margin)
         self.worker, self.nvidia_smi, self.python, self.now = Path(worker), nvidia_smi, python, now
         # Test-only: the CLI never sets these, and the result records them whenever they are set.
@@ -177,6 +189,8 @@ class Runner:
         self.gate = self.inputs / 'gate'
         self.child = None
         self.recorded = {}
+        self.planned = None
+        self.source_record = {}
 
     # ----- helpers -----
     def remaining(self):
@@ -236,30 +250,83 @@ class Runner:
             raise StepFailed('nvidia-smi %s failed: %s' % (' '.join(args), type(error).__name__))
         return done
 
-    def verify_manifest(self, label):
-        raw = self.manifest.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != self.manifest_sha256:
-            raise StepFailed('input manifest differs from its expected SHA-256 (%s)' % label)
-        want = parse_sums(raw.decode())
-        actual = tree_hashes(self.inputs)
+    def bind_source(self, env):
+        """Refuse unless this controller, its inputs and --source-commit are the fetched, committed plan.
+
+        Runs first in the environment step, before nvidia-smi or any child process. The trust root is
+        the operator's --plan-sha256 and --source-commit, not the pod-written receipt: the receipt
+        must agree with the hashed plan.json, and the files are then checked against the plan."""
+        if not self.fetch_receipt.is_file():
+            raise StepFailed('fetch receipt %s is missing: fetch the inputs with fetch_inputs.py' % self.fetch_receipt)
+        receipt_raw = self.fetch_receipt.read_bytes()
+        plan_path = self.fetched / 'plan.json'
+        plan_raw = plan_path.read_bytes() if plan_path.is_file() else b''
+        shutil.copyfile(self.fetch_receipt, env / 'fetch-receipt.json')
+        if plan_raw:
+            shutil.copyfile(plan_path, env / 'fetch-plan.json')
+        receipt, plan = json.loads(receipt_raw), json.loads(plan_raw or b'{}')
+        self.source_record = dict(fetched=str(self.fetched), fetchReceipt=receipt,
+                                  fetchReceiptSha256=hashlib.sha256(receipt_raw).hexdigest(),
+                                  planSha256=hashlib.sha256(plan_raw).hexdigest(), controller=str(self.controller))
+        if receipt.get('format') != RECEIPT_FORMAT or receipt.get('repository') != REPOSITORY:
+            raise StepFailed('not a %s fetch receipt for %s' % (RECEIPT_FORMAT, REPOSITORY))
+        if receipt.get('sourceCommit') != self.source_commit:
+            raise StepFailed('fetch receipt is for commit %r, not --source-commit %s'
+                             % (receipt.get('sourceCommit'), self.source_commit))
+        if self.source_record['planSha256'] != self.plan_sha256 or receipt.get('planSha256') != self.plan_sha256:
+            raise StepFailed('fetched plan.json or its receipt differs from --plan-sha256')
+        if (plan.get('format') != PLAN_FORMAT or plan.get('repository') != REPOSITORY
+                or plan.get('sourceCommit') != self.source_commit):
+            raise StepFailed('fetched plan is not a %s plan for %s at %s' % (PLAN_FORMAT, REPOSITORY, self.source_commit))
+        planned = {f['path']: f['sha256'] for f in plan.get('files') or []}
+        if {f.get('path'): f.get('sha256') for f in receipt.get('files') or []} != planned:
+            raise StepFailed('fetch receipt files differ from the plan')
+        if CONTROLLER not in planned:
+            raise StepFailed('the plan does not list ' + CONTROLLER)
+        if self.controller.resolve() != (self.fetched / CONTROLLER).resolve() or self.controller.is_symlink():
+            raise StepFailed('this controller %s is not the fetched %s' % (self.controller, self.fetched / CONTROLLER))
+        running = sha256(self.controller)
+        self.source_record['controllerSha256'] = running
+        if running != planned[CONTROLLER]:
+            raise StepFailed('this controller (SHA-256 %s) differs from %s at %s (%s)'
+                             % (running, CONTROLLER, self.source_commit, planned[CONTROLLER]))
+        if self.inputs != (self.fetched / 'inputs').resolve():
+            raise StepFailed('--inputs %s is not the fetched %s' % (self.inputs, self.fetched / 'inputs'))
+        self.planned = planned
+        self.verify_fetched('before')
+
+    def verify_fetched(self, label):
+        """Every file under the fetched tree (inputs and tools) equals the plan: none missing, extra or changed."""
+        actual = {k: v for k, v in tree_hashes(self.fetched).items() if k not in FETCH_RESERVED}
+        want = self.planned
         missing = sorted(set(want) - set(actual))
         extra = sorted(set(actual) - set(want))
         changed = sorted(n for n in set(want) & set(actual) if want[n] != actual[n])
-        report = dict(manifestSha256=self.manifest_sha256, files=len(want), missing=missing, unlisted=extra,
-                      changed=changed, status='passed' if not (missing or extra or changed) else 'failed')
-        write_json(self.out / ('manifest-%s.json' % label), report)
+        report = dict(planSha256=self.plan_sha256, sourceCommit=self.source_commit, files=len(want), missing=missing,
+                      unlisted=extra, changed=changed,
+                      status='passed' if not (missing or extra or changed) else 'failed')
+        write_json(self.out / ('fetched-%s.json' % label), report)
         if report['status'] != 'passed':
-            raise StepFailed('staged inputs differ from the input manifest (%s): missing %s, unlisted %s, '
+            raise StepFailed('fetched inputs and tools differ from the plan (%s): missing %s, unlisted %s, '
                              'changed %s' % (label, missing[:5], extra[:5], changed[:5]))
 
     # ----- steps -----
     def step_environment(self):
-        self.require_time(START_MIN_REMAINING, 'the whole sequence')
-        for path, what in ((self.inputs, 'inputs'), (self.worker, 'worker'), (self.baseline, 'baseline')):
+        for path, what in ((self.fetched, 'fetched tree'), (self.inputs, 'inputs'), (self.worker, 'worker'),
+                           (self.baseline, 'baseline')):
             if inside(self.out, path):
                 raise StepFailed('output directory lies inside the %s' % what)
         env = self.out / 'environment'
         env.mkdir()
+        self.bind_source(env)
+        runtime = {k: v for k, v in sorted(os.environ.items())
+                   if k.startswith(RUNTIME_ENV_PREFIXES) and not CREDENTIAL_NAME.search(k)}
+        write_json(env / 'runtime-environment.json', runtime)
+        refused = sorted(k for k in REFUSED_RUNTIME_ENV if os.environ.get(k, '') not in ('', '0'))
+        if refused:
+            raise StepFailed('ambient runtime overrides would skew or instrument the run: %s'
+                             % ', '.join('%s=%s' % (k, os.environ[k]) for k in refused))
+        self.require_time(START_MIN_REMAINING, 'the whole sequence')
         identity = dict(cudaArchitecture=self.cuda_arch, expectedDevice=NATIVE_DEVICES[self.cuda_arch],
                         imageRef=self.image_ref, sourceCommit=self.source_commit, python=sys.version,
                         platform=platform.uname()._asdict(), deadline=self.deadline,
@@ -281,8 +348,7 @@ class Runner:
         if len(gpu) != 6 or gpu[3].replace('.', '') != self.cuda_arch or NATIVE_DEVICES[self.cuda_arch] not in gpu[0]:
             raise StepFailed('GPU %r (compute capability %s) is not the expected %s, sm_%s'
                              % (gpu[0], gpu[3] if len(gpu) > 3 else '?', NATIVE_DEVICES[self.cuda_arch], self.cuda_arch))
-        # Inputs, worker and baseline identities.
-        self.verify_manifest('before')
+        # Worker and baseline identities (the fetched inputs were verified by bind_source).
         worker_files = tree_hashes(self.worker)
         write_json(env / 'worker-files.json', worker_files)
         self.recorded['worker'] = worker_files
@@ -320,14 +386,6 @@ class Runner:
                                             self.baseline_sha256, self.cuda_arch)
         if problems:
             raise StepFailed('; '.join(problems))
-        if self.source_checkout:
-            head = subprocess.run(['git', '-C', str(self.source_checkout), 'rev-parse', 'HEAD'],
-                                  capture_output=True, text=True, timeout=30)
-            status = subprocess.run(['git', '-C', str(self.source_checkout), 'status', '--porcelain'],
-                                    capture_output=True, text=True, timeout=30)
-            write_json(env / 'source-checkout.json', dict(head=head.stdout.strip(), status=status.stdout))
-            if head.returncode or head.stdout.strip() != self.source_commit or status.returncode or status.stdout:
-                raise StepFailed('source checkout is not a clean checkout of the given commit')
         return dict(gpu=dict(zip(fields.split(','), gpu)), candidateSha256=grind, baselineSha256=baseline,
                     imageDigestMatchesGateIdentity=image['imageDigestMatchesGateIdentity'])
 
@@ -400,7 +458,7 @@ class Runner:
         return summary
 
     def step_reverify(self):
-        self.verify_manifest('after')
+        self.verify_fetched('after')
         worker = tree_hashes(self.worker)
         baseline = sha256(self.baseline)
         report = dict(workerUnchanged=worker == self.recorded.get('worker'),
@@ -427,7 +485,7 @@ class Runner:
         started = self.now()
         result = dict(format=FORMAT, status='incomplete', deadline=self.deadline, collectMarginSeconds=self.collect_margin,
                       cudaArchitecture=self.cuda_arch, imageRef=self.image_ref, sourceCommit=self.source_commit,
-                      inputs=dict(manifest=str(self.manifest), manifestSha256=self.manifest_sha256),
+                      source=dict(fetchReceipt=str(self.fetch_receipt), expectedPlanSha256=self.plan_sha256),
                       baseline=dict(path=str(self.baseline), expectedSha256=self.baseline_sha256),
                       startedAt=started, deviations=DEVIATIONS,
                       evidenceKind='Native qualification on one RunPod pod; component and unit evidence only. '
@@ -476,6 +534,7 @@ class Runner:
             result['status'] = 'passed' if status == 0 else 'failed'
             result['notRun'] = [r['name'] for r in result['steps'] if r['status'] == 'not-run']
             result['failedSteps'] = [r['name'] for r in result['steps'] if r['status'] not in ('passed', 'not-run')]
+            result['source'].update(self.source_record)
             result['endedAt'] = self.now()
             result['elapsedSeconds'] = result['endedAt'] - started
             self.finalize(result, status)
@@ -494,20 +553,19 @@ class Runner:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--inputs', type=Path, required=True, help='staged gate/ and comparison/ (stage_inputs.py)')
-    parser.add_argument('--manifest', type=Path, required=True, help='committed SHA256SUMS listing of --inputs')
-    parser.add_argument('--manifest-sha256', required=True)
+    parser.add_argument('--fetch-receipt', type=Path, required=True, help='FETCHED/fetch-receipt.json (fetch_inputs.py)')
+    parser.add_argument('--plan-sha256', required=True, help='SHA-256 of the committed fetch plan')
+    parser.add_argument('--inputs', type=Path, required=True, help='FETCHED/inputs: gate/ and comparison/')
     parser.add_argument('--baseline', type=Path, required=True, help='previous release grind binary')
     parser.add_argument('--baseline-sha256', required=True)
     parser.add_argument('--deadline', required=True, help='fixed absolute deadline, epoch seconds')
     parser.add_argument('--image-ref', required=True, help='the pod image, by digest')
-    parser.add_argument('--source-commit', required=True, help='commit the inputs were cloned at')
-    parser.add_argument('--source-checkout', type=Path, help='the clone, to check HEAD and cleanliness')
+    parser.add_argument('--source-commit', required=True, help='commit the plan fetched every file at')
     parser.add_argument('--cuda-arch', default='86', choices=sorted(NATIVE_DEVICES))
     parser.add_argument('--collect-margin', type=int, default=DEFAULT_COLLECT_MARGIN)
     parser.add_argument('out', type=Path)
     args = parser.parse_args(argv)
-    for value, pattern, what in ((args.manifest_sha256, HEX64, 'manifest SHA-256'),
+    for value, pattern, what in ((args.plan_sha256, HEX64, 'plan SHA-256'),
                                  (args.baseline_sha256, HEX64, 'baseline SHA-256'),
                                  (args.deadline, re.compile(r'[0-9]{10}'), 'deadline'),
                                  (args.source_commit, re.compile(r'[0-9a-f]{40}'), 'source commit'),
@@ -521,10 +579,10 @@ def parse_args(argv=None):
 
 def main(argv=None, **overrides):
     args = parse_args(argv)
-    runner = Runner(inputs=args.inputs, manifest=args.manifest, manifest_sha256=args.manifest_sha256,
+    runner = Runner(inputs=args.inputs, fetch_receipt=args.fetch_receipt, plan_sha256=args.plan_sha256,
                     baseline=args.baseline, baseline_sha256=args.baseline_sha256, deadline=args.deadline,
                     image_ref=args.image_ref, source_commit=args.source_commit, out=args.out,
-                    source_checkout=args.source_checkout, cuda_arch=args.cuda_arch,
+                    cuda_arch=args.cuda_arch,
                     collect_margin=args.collect_margin, **overrides)
     try:
         status = runner.run()

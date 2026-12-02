@@ -36,10 +36,14 @@ def load(name):
 
 pod = load('run_in_pod')
 staging = load('stage_inputs')
+fetching = load('fetch_inputs')
 export = load('export_chunks')
 reassembly = load('reassemble')
 BINARY = emu.build()
-COMMIT = 'ab' * 20
+COMMIT = 'ab' * 20                     # commit A: inputs and tools
+PLAN_COMMIT = 'ef' * 20                # commit B: the plan
+RUN_DIR = 'ops/runpod-pqb-qualify/runs/test'
+PLAN_PATH = RUN_DIR + '/fetch-plan.json'
 IMAGE = 'ghcr.io/example/qsb-solver@sha256:' + 'cd' * 32
 
 NVIDIA_SMI = r'''
@@ -99,10 +103,39 @@ def script(path, text):
     return path
 
 
-class Fixture:
-    """An installed worker, staged public inputs, a committed-style manifest and stand-ins."""
+def reader(overrides):
+    """read(repo_path) at commit A: the working tree, with per-test files layered on top."""
+    def read(path):
+        staging.safe_path(path)
+        return overrides[path] if path in overrides else (ROOT / path).read_bytes()
+    return read
 
-    def __init__(self, root, arch='89', binary=None):
+
+def fake_fetcher(plan_text, read, served=None):
+    """Serves raw.githubusercontent.com URLs from memory: the plan at B, any file at A."""
+    prefix = 'https://raw.githubusercontent.com/%s/' % fetching.REPOSITORY
+    served = served if served is not None else []
+
+    def fetch(url):
+        served.append(url)
+        assert url.startswith(prefix), url
+        commit, _, path = url[len(prefix):].partition('/')
+        if commit == PLAN_COMMIT and path == PLAN_PATH:
+            return plan_text.encode()
+        if commit == COMMIT:
+            try:
+                return read(path)
+            except OSError:
+                raise fetching.FetchError('%s: HTTP 404' % url)
+        raise fetching.FetchError('%s: HTTP 404' % url)
+    return fetch
+
+
+class Fixture:
+    """An installed worker, a committed-style fetch plan, a fetched tree (plan -> fake fetch) and stand-ins."""
+
+    def __init__(self, root, arch='89', binary=None, overrides=None):
+        root.mkdir(exist_ok=True)
         self.root = root
         self.worker = root / 'opt-qsb-pqb'
         self.worker.mkdir()
@@ -122,21 +155,25 @@ class Fixture:
         self.nvidia_smi = script(self.bin / 'nvidia-smi', NVIDIA_SMI)
         self.units = script(self.bin / 'fake_units.py', UNITS)
         self.compare = script(self.bin / 'fake_compare.py', COMPARE)
-        oci = root / 'oci-identity.json'
-        oci.write_text(json.dumps(dict(format='qsb-pqb-oci-identity-v1', imageDigest=IMAGE.split('@')[1])))
-        self.inputs = root / 'inputs'
-        self.stage_inputs(oci)
+        oci = json.dumps(dict(format='qsb-pqb-oci-identity-v1', imageDigest=IMAGE.split('@')[1]))
+        # What commit A would contain: the CI binding and identity, and the stand-in comparison.
+        self.repo = {RUN_DIR + '/binding.json': (self.worker / 'binding.json').read_bytes(),
+                     RUN_DIR + '/oci-identity.json': oci.encode(),
+                     staging.COMPARISON: self.compare.read_bytes()}
+        self.repo.update(overrides or {})
+        self.read = reader(self.repo)
+        self.repo[RUN_DIR + '/gate-SHA256SUMS'] = staging.gate_sums(
+            self.read, RUN_DIR + '/binding.json', RUN_DIR + '/oci-identity.json').encode()
+        self.plan = staging.build_plan(COMMIT, RUN_DIR + '/binding.json', RUN_DIR + '/oci-identity.json',
+                                       RUN_DIR + '/gate-SHA256SUMS', self.read)
+        self.plan_sha = hashlib.sha256(self.plan.encode()).hexdigest()
+        self.fetched = root / 'fetched'
+        fetching.fetch(COMMIT, PLAN_PATH, PLAN_COMMIT, self.plan_sha, self.fetched,
+                       fetcher=fake_fetcher(self.plan, self.read))
+        self.inputs = self.fetched / 'inputs'
+        self.receipt = self.fetched / 'fetch-receipt.json'
+        self.controller = self.fetched / 'tools/run_in_pod.py'
         self.arch = arch
-
-    def stage_inputs(self, oci):
-        text = staging.stage(ROOT, self.worker / 'binding.json', oci, self.inputs, comparison_script=self.compare)
-        self.write_manifest(text)
-
-    def write_manifest(self, text=None):
-        text = staging.listing(self.inputs) if text is None else text
-        self.manifest = self.root / 'inputs.SHA256SUMS'
-        self.manifest.write_text(text)
-        self.manifest_sha = hashlib.sha256(text.encode()).hexdigest()
 
     def runner(self, out, *, units_mode='pass', **overrides):
         units, fixture = self.units, self
@@ -144,8 +181,8 @@ class Fixture:
         class Stand(pod.Runner):
             def units_argv(self, deadline):
                 return [sys.executable, units, self.gate, self.out / 'units', deadline, self.cuda_arch, units_mode]
-        args = dict(inputs=self.inputs, manifest=self.manifest, manifest_sha256=self.manifest_sha,
-                    baseline=self.baseline, baseline_sha256=sha256(self.baseline),
+        args = dict(inputs=self.inputs, fetch_receipt=self.receipt, plan_sha256=self.plan_sha,
+                    baseline=self.baseline, baseline_sha256=sha256(self.baseline), controller=self.controller,
                     deadline=int(time.time()) + 10000, image_ref=IMAGE, source_commit=COMMIT, out=out,
                     cuda_arch=fixture.arch, worker=self.worker, nvidia_smi=str(self.nvidia_smi),
                     test_gate_env={'QSB_MEASURE_ALLOW_EMULATION': '1'}, allow_emulated_gate=True)
@@ -165,7 +202,7 @@ class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.fx = Fixture(self.root)
+        self.fx = Fixture(self.root / 'fx')
         self.out = self.root / 'result'
 
     def tearDown(self):
@@ -203,7 +240,12 @@ class RunnerTest(unittest.TestCase):
         argv = json.loads((self.out / 'logs/units.invocation.json').read_text())['argv']
         self.assertEqual(argv[5], '89')
         # Nothing executed wrote into the staged inputs (no bytecode, no stray files).
-        self.assertEqual(json.loads((self.out / 'manifest-after.json').read_text())['status'], 'passed')
+        self.assertEqual(json.loads((self.out / 'fetched-after.json').read_text())['status'], 'passed')
+        # The fetch receipt and the running controller's hash are recorded.
+        source = result['source']
+        self.assertEqual((source['fetchReceipt']['sourceCommit'], source['planSha256']), (COMMIT, self.fx.plan_sha))
+        self.assertEqual(source['controllerSha256'], sha256(OPS / 'run_in_pod.py'))
+        self.assertTrue((self.out / 'environment/fetch-receipt.json').is_file())
         # Export in chunks as exec-pod would, then reassemble and verify locally.
         first = export.chunk(self.out, 0, 4096)
         total = json.loads(first.splitlines()[0].split(' ', 1)[1])['total']
@@ -218,9 +260,8 @@ class RunnerTest(unittest.TestCase):
         expected = json.loads((self.fx.inputs / 'gate/expected.json').read_text())
         case = next(c for c in expected['cases'] if c['hits'])
         case['hits'] = case['hits'][1:]                            # the grinder finds one more
-        (self.fx.inputs / 'gate/expected.json').write_text(json.dumps(expected))
-        staging.write_gate_sums(self.fx.inputs / 'gate')
-        self.fx.write_manifest()
+        self.fx = Fixture(self.root / 'fx2', overrides={staging.GATE_SOURCES['expected.json']:
+                                                        json.dumps(expected).encode()})
         status = self.fx.runner(self.out).run()
         result, steps = self.receipt(status)
         self.assertEqual(status, 1)
@@ -238,10 +279,7 @@ class RunnerTest(unittest.TestCase):
         text = (ROOT / 'research/pqb-ranked/grind.cu').read_text()
         self.assertEqual(text.count('static const uint HIT_CAP = 1u << 20;'), 1)
         source.write_text(text.replace('static const uint HIT_CAP = 1u << 20;', 'static const uint HIT_CAP = 1u;'))
-        shutil.rmtree(self.root / 'opt-qsb-pqb')
-        shutil.rmtree(self.root / 'bin')
-        shutil.rmtree(self.fx.inputs)
-        self.fx = Fixture(self.root, binary=emu.build(source))
+        self.fx = Fixture(self.root / 'fx2', binary=emu.build(source))
         status = self.fx.runner(self.out).run()
         result, steps = self.receipt(status)
         self.assertEqual(status, 1)
@@ -277,12 +315,13 @@ class RunnerTest(unittest.TestCase):
         (self.out / 'earlier.txt').write_text('earlier run\n')
         with self.assertRaises(FileExistsError):
             self.fx.runner(self.out).run()
-        argv = ['--inputs', str(self.fx.inputs), '--manifest', str(self.fx.manifest),
-                '--manifest-sha256', self.fx.manifest_sha, '--baseline', str(self.fx.baseline),
+        argv = ['--inputs', str(self.fx.inputs), '--fetch-receipt', str(self.fx.receipt),
+                '--plan-sha256', self.fx.plan_sha, '--baseline', str(self.fx.baseline),
                 '--baseline-sha256', sha256(self.fx.baseline), '--deadline', str(int(time.time()) + 10000),
                 '--image-ref', IMAGE, '--source-commit', COMMIT, '--cuda-arch', '89', str(self.out)]
         with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(pod.main(argv, worker=self.fx.worker, nvidia_smi=str(self.fx.nvidia_smi)), 2)
+            self.assertEqual(pod.main(argv, worker=self.fx.worker, nvidia_smi=str(self.fx.nvidia_smi),
+                                      controller=self.fx.controller), 2)
         self.assertIn('one-shot', err.getvalue())
         self.assertEqual([p.name for p in self.out.iterdir()], ['earlier.txt'])   # untouched
 
@@ -292,10 +331,11 @@ class RunnerTest(unittest.TestCase):
         status = self.fx.runner(self.out).run()
         result, steps = self.receipt(status)
         self.assertEqual(status, 1)
-        self.assertIn('differ from the input manifest', steps['environment']['error'])
-        self.assertEqual(json.loads((self.out / 'manifest-before.json').read_text())['changed'],
-                         ['gate/fixtures/pin.txt'])
+        self.assertIn('differ from the plan', steps['environment']['error'])
+        self.assertEqual(json.loads((self.out / 'fetched-before.json').read_text())['changed'],
+                         ['inputs/gate/fixtures/pin.txt'])
         self.assertEqual(result['notRun'], ['gate', 'units', 'comparison', 'reverify'])
+        self.assertFalse((self.out / 'environment/nvidia-smi-q.txt').exists())   # refused before nvidia-smi
 
     def test_tampered_input_during_the_run(self):
         status = self.fx.runner(self.out, units_mode='tamper').run()
@@ -304,8 +344,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(steps['units']['status'], 'passed')
         self.assertEqual(steps['comparison']['status'], 'passed')
         self.assertEqual(steps['reverify']['status'], 'failed')
-        self.assertEqual(json.loads((self.out / 'manifest-after.json').read_text())['changed'],
-                         ['gate/expected.json'])
+        self.assertEqual(json.loads((self.out / 'fetched-after.json').read_text())['changed'],
+                         ['inputs/gate/expected.json'])
 
     def test_wrong_baseline_hash(self):
         status = self.fx.runner(self.out, baseline_sha256='0' * 64).run()
@@ -333,8 +373,7 @@ class RunnerTest(unittest.TestCase):
         # A script that binds its own baseline and device (as before 2 December) is refused before compute.
         old = 'BASELINE_SHA = "%s"\nassert "A10G"\n' % ('0' * 64)
         self.assertTrue(pod.comparison_compatibility(old, 'a' * 64, '89'))
-        (self.fx.inputs / 'comparison/compare_ranked.py').write_text(old)
-        self.fx.write_manifest()
+        self.fx = Fixture(self.root / 'fx2', overrides={staging.COMPARISON: old.encode()})
         status = self.fx.runner(self.out).run()
         result, steps = self.receipt(status)
         self.assertEqual(status, 1)
@@ -354,16 +393,291 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn('not-a-real-key', ''.join(p.read_text(errors='replace')
                                                    for p in self.out.rglob('*') if p.is_file()))
 
+    def test_ambient_cuda_overrides_are_recorded_or_refused(self):
+        os.environ['CUDA_CACHE_MAXSIZE'] = '1073741824'
+        try:
+            status = self.fx.runner(self.out).run()
+        finally:
+            del os.environ['CUDA_CACHE_MAXSIZE']
+        self.assertEqual(status, 0)
+        runtime = json.loads((self.out / 'environment/runtime-environment.json').read_text())
+        self.assertEqual(runtime['CUDA_CACHE_MAXSIZE'], '1073741824')
+        for name, value in (('CUDA_LAUNCH_BLOCKING', '1'), ('LD_PRELOAD', '/tmp/x.so')):
+            out = self.root / ('refused-' + name)
+            os.environ[name] = value
+            try:
+                status = self.fx.runner(out).run()
+            finally:
+                del os.environ[name]
+            self.assertEqual(status, 1)
+            result = json.loads((out / 'result.json').read_text())
+            steps = {s['name']: s for s in result['steps']}
+            self.assertIn(name, steps['environment']['error'])
+            self.assertFalse((out / 'gate').exists())               # refused before any compute
+
+
+    # ----- self-binding: refused in the environment step, before nvidia-smi or any child -----
+    def refused(self, message, **overrides):
+        status = self.fx.runner(self.out, **overrides).run()
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertIn(message, steps['environment']['error'])
+        self.assertEqual(result['notRun'], ['gate', 'units', 'comparison', 'reverify'])
+        self.assertFalse((self.out / 'environment/nvidia-smi-q.txt').exists())
+        self.assertFalse((self.out / 'logs').exists())
+        return result
+
+    def test_edited_controller_is_refused(self):
+        with open(self.fx.controller, 'a') as stream:
+            stream.write('# edited after the fetch\n')
+        result = self.refused('differs from tools/run_in_pod.py at ' + COMMIT)
+        self.assertNotEqual(result['source']['controllerSha256'], sha256(OPS / 'run_in_pod.py'))
+
+    def test_controller_outside_the_fetched_tree_is_refused(self):
+        # Same bytes, wrong place: the repository copy is not the fetched, hash-bound one.
+        self.refused('is not the fetched', controller=OPS / 'run_in_pod.py')
+
+    def test_receipt_for_another_commit_is_refused(self):
+        self.refused('fetch receipt is for commit', source_commit='12' * 20)
+
+    def test_receipt_rewritten_to_another_commit_is_refused(self):
+        receipt = json.loads(self.fx.receipt.read_text())
+        receipt['sourceCommit'] = '12' * 20
+        self.fx.receipt.write_text(json.dumps(receipt))
+        self.refused('fetch receipt is for commit')
+        # Claiming that commit on the command line does not help: the hashed plan names the real one.
+        shutil.rmtree(self.out)
+        self.refused('fetched plan is not', source_commit='12' * 20)
+
+    def test_wrong_plan_hash_is_refused(self):
+        self.refused('differs from --plan-sha256', plan_sha256='0' * 64)
+
+    def test_missing_receipt_is_refused(self):
+        self.fx.receipt.unlink()
+        self.refused('fetch receipt')
+
+    def test_extra_file_in_inputs_is_refused(self):
+        (self.fx.inputs / 'gate/extra.json').write_text('{}')
+        self.refused('differ from the plan')
+        self.assertEqual(json.loads((self.out / 'fetched-before.json').read_text())['unlisted'],
+                         ['inputs/gate/extra.json'])
+
+    def test_inputs_outside_the_fetched_tree_are_refused(self):
+        copy = self.root / 'copied-inputs'
+        shutil.copytree(self.fx.inputs, copy)
+        self.refused('is not the fetched', inputs=copy)
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = {RUN_DIR + '/binding.json': b'{"files": {}}', RUN_DIR + '/oci-identity.json': b'{}'}
+        self.read = reader(self.repo)
+        self.repo[RUN_DIR + '/gate-SHA256SUMS'] = staging.gate_sums(
+            self.read, RUN_DIR + '/binding.json', RUN_DIR + '/oci-identity.json').encode()
+
+    def plan(self, **changes):
+        args = dict(commit=COMMIT, binding=RUN_DIR + '/binding.json', oci_identity=RUN_DIR + '/oci-identity.json',
+                    gate_sums_path=RUN_DIR + '/gate-SHA256SUMS', read=self.read)
+        args.update(changes)
+        return staging.build_plan(**args)
+
+    def test_plan_is_deterministic_and_complete(self):
+        text = self.plan()
+        self.assertEqual(text, self.plan())
+        plan = json.loads(text)
+        self.assertEqual((plan['format'], plan['repository'], plan['sourceCommit']),
+                         (staging.PLAN_FORMAT, 'starknet-innovation/qsb-solver', COMMIT))
+        paths = [f['path'] for f in plan['files']]
+        self.assertEqual(paths, sorted(set(paths)))
+        for required in ('tools/run_in_pod.py', 'tools/export_chunks.py', 'tools/fetch_inputs.py',
+                         'inputs/gate/SHA256SUMS', 'inputs/gate/binding.json', 'inputs/gate/oci-identity.json',
+                         'inputs/gate/fixtures/round0-gap21.txt', 'inputs/comparison/compare_ranked.py'):
+            self.assertIn(required, paths)
+        for entry in plan['files']:
+            self.assertEqual(entry['sha256'], hashlib.sha256(self.read(entry['repoPath'])).hexdigest())
+        # The fetched gate passes the image's own inventory check.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'f'
+            fetching.fetch(COMMIT, PLAN_PATH, PLAN_COMMIT, hashlib.sha256(text.encode()).hexdigest(), out,
+                           fetcher=fake_fetcher(text, self.read))
+            spec = importlib.util.spec_from_file_location('qi', out / 'inputs/gate/qualify_image.py')
+            sys.path.insert(0, str(out / 'inputs/gate'))
+            # Importing from the gate must not write __pycache__ into it (the runner's children run
+            # with PYTHONDONTWRITEBYTECODE=1); otherwise the inventory check sees unlisted files.
+            bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+            try:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module.verify_gate((out / 'inputs/gate').resolve())
+            finally:
+                sys.dont_write_bytecode = bytecode
+                sys.path.remove(str(out / 'inputs/gate'))
+
+    def test_plan_rejects_unsafe_paths_and_stale_gate_sums(self):
+        for bad in ('../binding.json', '/etc/passwd', 'a//b', './x', 'a\\b'):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, 'unsafe'):
+                self.plan(binding=bad)
+        expected = json.loads((ROOT / staging.GATE_SOURCES['expected.json']).read_text())
+        expected['fixtures']['../escape.txt'] = '0' * 64
+        self.repo[staging.GATE_SOURCES['expected.json']] = json.dumps(expected).encode()
+        with self.assertRaisesRegex(ValueError, 'unsafe fixture'):
+            self.plan()
+        del self.repo[staging.GATE_SOURCES['expected.json']]
+        self.repo[RUN_DIR + '/oci-identity.json'] = b'{"changed": true}'
+        with self.assertRaisesRegex(ValueError, 'regenerate'):
+            self.plan()
+        with self.assertRaisesRegex(ValueError, 'commit'):
+            self.plan(commit='HEAD')
+
+
+class FetchTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.out = self.root / 'fetched'
+        self.repo = {RUN_DIR + '/binding.json': b'{"files": {}}', RUN_DIR + '/oci-identity.json': b'{}'}
+        self.read = reader(self.repo)
+        self.repo[RUN_DIR + '/gate-SHA256SUMS'] = staging.gate_sums(
+            self.read, RUN_DIR + '/binding.json', RUN_DIR + '/oci-identity.json').encode()
+        self.text = staging.build_plan(COMMIT, RUN_DIR + '/binding.json', RUN_DIR + '/oci-identity.json',
+                                       RUN_DIR + '/gate-SHA256SUMS', self.read)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def fetch(self, text=None, plan_sha=None, commit=COMMIT, read=None):
+        text = self.text if text is None else text
+        plan_sha = plan_sha or hashlib.sha256(text.encode()).hexdigest()
+        return fetching.fetch(commit, PLAN_PATH, PLAN_COMMIT, plan_sha, self.out,
+                              fetcher=fake_fetcher(text, read or self.read))
+
+    def refused(self, message, **kwargs):
+        with self.assertRaisesRegex(fetching.FetchError, message):
+            self.fetch(**kwargs)
+        self.assertFalse(self.out.exists())                        # nothing written, nothing claimed
+
+    def test_fetch_writes_the_plan_files_and_a_receipt(self):
+        served = []
+        receipt = fetching.fetch(COMMIT, PLAN_PATH, PLAN_COMMIT, hashlib.sha256(self.text.encode()).hexdigest(),
+                                 self.out, fetcher=fake_fetcher(self.text, self.read, served))
+        plan = json.loads(self.text)
+        self.assertEqual(served[0], 'https://raw.githubusercontent.com/starknet-innovation/qsb-solver/%s/%s'
+                         % (PLAN_COMMIT, PLAN_PATH))
+        self.assertTrue(all('/%s/' % COMMIT in url for url in served[1:]))
+        self.assertEqual([(f['path'], f['sha256']) for f in receipt['files']],
+                         [(f['path'], f['sha256']) for f in plan['files']])
+        on_disk = {p.relative_to(self.out).as_posix(): sha256(p) for p in self.out.rglob('*') if p.is_file()}
+        self.assertEqual(on_disk.pop('plan.json'), hashlib.sha256(self.text.encode()).hexdigest())
+        on_disk.pop('fetch-receipt.json')
+        self.assertEqual(on_disk, {f['path']: f['sha256'] for f in plan['files']})
+        self.assertEqual(json.loads((self.out / 'fetch-receipt.json').read_text()), receipt)
+        self.assertEqual(sha256(self.out / 'tools/run_in_pod.py'), sha256(OPS / 'run_in_pod.py'))
+
+    def test_wrong_plan_hash(self):
+        self.refused('expected SHA-256', plan_sha='0' * 64)
+
+    def test_plan_for_another_commit(self):
+        self.refused('sourceCommit', commit='12' * 20)
+
+    def test_tampered_file(self):
+        def read(path):
+            data = self.read(path)
+            return data + b'#' if path == 'ops/runpod-pqb-qualify/run_in_pod.py' else data
+        self.refused('run_in_pod.py at %s has SHA-256' % COMMIT, read=read)
+
+    def test_unsafe_duplicate_reserved_or_extra_paths(self):
+        plan = json.loads(self.text)
+        entry = dict(plan['files'][0])
+        cases = {'../escape': 'unsafe path', '/abs/path': 'unsafe path', 'inputs/./x': 'unsafe path',
+                 'fetch-receipt.json': 'reserved', plan['files'][0]['path']: 'sorted and unique',
+                 'inputs': 'directory of another'}
+        for path, message in cases.items():
+            with self.subTest(path):
+                changed = json.loads(self.text)
+                changed['files'].append(dict(entry, path=path))
+                changed['files'].sort(key=lambda f: f['path'])
+                self.refused(message, text=json.dumps(changed))
+        repo = json.loads(self.text)
+        repo['files'][0]['repoPath'] = '../outside'
+        self.refused('unsafe repository path', text=json.dumps(repo))
+        other = json.loads(self.text)
+        other['repository'] = 'someone/else'
+        self.refused('repository', text=json.dumps(other))
+        missing = json.loads(self.text)
+        missing['files'] = [f for f in missing['files'] if f['path'] != 'tools/run_in_pod.py']
+        self.refused('does not list', text=json.dumps(missing))
+
+    def test_http_error_and_existing_out(self):
+        def read(path):
+            if path.endswith('round1.txt'):
+                raise OSError('not found')
+            return self.read(path)
+        self.refused('HTTP 404', read=read)
+        self.out.mkdir()
+        with self.assertRaisesRegex(fetching.FetchError, 'exists'):
+            self.fetch()
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_cli_exit_codes(self):
+        argv = ['--commit', COMMIT, '--plan', PLAN_PATH, '--plan-commit', PLAN_COMMIT,
+                '--plan-sha256', '0' * 64, str(self.out)]
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetching.main(argv, fetcher=fake_fetcher(self.text, self.read)), 1)
+        self.assertIn('fetch failed', err.getvalue())
+        argv[argv.index('0' * 64)] = hashlib.sha256(self.text.encode()).hexdigest()
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(fetching.main(argv, fetcher=fake_fetcher(self.text, self.read)), 0)
+        self.assertEqual(json.loads(printed.getvalue())['sourceCommit'], COMMIT)
+
+    def test_bootstrap_one_liner_in_the_readme_checks_the_hash(self):
+        readme = (OPS / 'README.md').read_text()
+        line = next(ln for ln in readme.splitlines() if ln.startswith('python3 -I -c '))
+        self.assertNotIn('assert', line)                           # survives -O / PYTHONOPTIMIZE
+        self.assertIn('raw.githubusercontent.com/starknet-innovation/qsb-solver/', line)
+        self.assertIn('ops/runpod-pqb-qualify/fetch_inputs.py', line)
+        code = line[len("python3 -I -c '"):line.rindex("'")]
+        good = (OPS / 'fetch_inputs.py').read_bytes()
+        requested = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def run(body, digest, target):
+            def urlopen(url, timeout):
+                requested.append(url)
+                return Response(body)
+            import urllib.request
+            saved, saved_argv = urllib.request.urlopen, sys.argv
+            urllib.request.urlopen, sys.argv = urlopen, ['-c', COMMIT, digest, str(target)]
+            try:
+                exec(compile(code, '<readme bootstrap>', 'exec'), {})
+            finally:
+                urllib.request.urlopen, sys.argv = saved, saved_argv
+        target = self.root / 'fetch_inputs.py'
+        with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
+            run(good + b'#', sha256(OPS / 'fetch_inputs.py'), target)
+        self.assertFalse(target.exists())
+        run(good, sha256(OPS / 'fetch_inputs.py'), target)
+        self.assertEqual(target.read_bytes(), good)
+        self.assertEqual(requested[-1], fetching.raw_url(COMMIT, 'ops/runpod-pqb-qualify/fetch_inputs.py'))
+        with self.assertRaises(FileExistsError):                   # never overwrites
+            run(good, sha256(OPS / 'fetch_inputs.py'), target)
+
 
 class CliTest(unittest.TestCase):
     def test_arguments_are_validated_before_the_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'out'
-            base = ['--inputs', tmp, '--manifest', tmp, '--manifest-sha256', 'a' * 64, '--baseline', tmp,
+            base = ['--inputs', tmp, '--fetch-receipt', tmp, '--plan-sha256', 'a' * 64, '--baseline', tmp,
                     '--baseline-sha256', 'b' * 64, '--deadline', '1794400000', '--image-ref', IMAGE,
                     '--source-commit', COMMIT, str(out)]
             for flag, bad in (('--deadline', '+3600'), ('--image-ref', 'ghcr.io/x:latest'),
-                              ('--baseline-sha256', 'B' * 64), ('--cuda-arch', '90')):
+                              ('--baseline-sha256', 'B' * 64), ('--cuda-arch', '90'),
+                              ('--plan-sha256', 'a' * 63), ('--source-commit', 'AB' * 20)):
                 argv = list(base)
                 if flag in argv:
                     argv[argv.index(flag) + 1] = bad

@@ -34,6 +34,9 @@ def check_binding(binding,commit,cuda_arch='86'):
 
 
 def check_flags(receipt,cuda_arch='86'):
+    # The receipt's own architecture claim must agree with the flags and the caller's expectation.
+    if receipt.get('cudaArchitecture')!=cuda_architecture(cuda_arch):
+        raise ValueError('Build receipt architecture differs')
     if receipt['flags']!=expected_flags(cuda_arch):
         raise ValueError('Compiler flags differ')
 

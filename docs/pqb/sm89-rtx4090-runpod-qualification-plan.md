@@ -42,7 +42,7 @@ byte-for-byte valid:
 | `scripts/verify_pqb_build.py` | `cudaArchitecture != '86'`, flags `-arch=sm_86` |
 | `scripts/pqb_descriptor.py` | `cudaArchitecture != '86'`, flags `-arch=sm_86`, target `aws-sm86` |
 | `research/pqb-ranked/measure/qualify_image.py` | receipt `cudaArchitecture != '86'` |
-| `research/pqb-ranked/measure/run_full_unit.py` | receipt `cudaArchitecture != '86'` |
+| `research/pqb-ranked/measure/run_full_unit.py` | receipt `cudaArchitecture != '86'`; native device credited only for `A10G` |
 | `research/pqb-ranked/measure/compare_ranked.py` | baseline `BASELINE_SHA` (v0.1.0) and device `A10G` |
 
 The expected architecture, and for the comparison the baseline SHA-256, come from the caller,
@@ -94,8 +94,27 @@ hardware is allocated.
     and the planted exceptional point;
   - the three full-unit fixtures used on 18 November.
 
-  The pod fetches them with a clone of this public repository at the exact commit, then checks
-  every file against a committed manifest. No wallet, key, seed or funded output is involved.
+  The candidate image has no Git and contains neither the runner nor these inputs, and it is not
+  changed to add them: the image under qualification is the one that would ship. Instead:
+  - Commit the CI build's `binding.json` and `oci-identity.json` with the gate's `SHA256SUMS`
+    (commit A), then commit a **fetch plan** generated from A (commit B;
+    `ops/runpod-pqb-qualify/stage_inputs.py`). It lists every input and the runner tools with
+    their repository path and SHA-256 at A. Two commits are needed because a file cannot name the
+    commit that contains it.
+  - In the pod, `fetch_inputs.py` downloads each listed file from that exact commit of this public
+    repository (Python standard library, no Git, no credentials). It first checks the plan
+    against the SHA-256 the operator passes in, then every file against the plan, and writes a
+    fetch receipt. `fetch_inputs.py` itself is bootstrapped with a one-line download checked
+    against its hash in the plan.
+  - The runner refuses unless its own bytes, its location and every input match that receipt,
+    and the receipt's commit is the claimed source commit. Evidence cannot be attributed to a
+    reviewed commit by an edited runner.
+
+  Rehearse the fetch on a CPU pod or locally before the paid run. No wallet, key, seed or funded
+  output is involved.
+
+  **Open before Phase 3:** how the v0.2.0 baseline `grind` reaches the pod. It must arrive bound
+  by its SHA-256 (the runner refuses any other bytes); the delivery path is not yet chosen.
 - **Collection:** `exec-pod` allows one command per call, at most 25 s and with limited output.
   The plan therefore:
   - keeps the result directory compact, with gzipped native logs;
@@ -118,6 +137,26 @@ hardware is allocated.
 - **Pod:** created from the validation image by digest, with the start command overridden to
   idle, no volume, and a fixed hard deadline. A launch is never retried after an uncertain
   result: read `list-pods` first.
+- **Deadline controller** (`ops/runpod-pqb-qualify/controller.py`, see its
+  [CONTROLLER.md](../../ops/runpod-pqb-qualify/CONTROLLER.md)). The pod holds no credentials, so it
+  cannot delete itself, and an operator session can die. Before the create call, `reserve`
+  records the launch identity, pod name, deadline and budget in a ledger, and refuses if the
+  hourly price over the deadline exceeds the cap. Right after the create, `attach` records the
+  pod id, and `watch` runs locally in the background: at the deadline it deletes the pod and
+  verifies the deletion. An uncertain create is marked `unknown` and stays counted until
+  `reconcile` finds it by its exact name, as a pod or as a queued create (cancelled if still
+  queued). The controller acts only on pods in its ledger.
+  Limits, accepted explicitly before launch:
+  - It needs a `RUNPOD_API_KEY` in the local environment (the MCP sign-in is not usable by a
+    background process). The key stays local and never enters the pod, the ledger or a log.
+  - Nothing runs in RunPod's control plane. If the local watcher stops (sleep, shutdown, lost
+    network, killed process), the pod keeps billing until `delete` or `reconcile` runs. Keep the
+    machine awake and on power until the deadline (`caffeinate -i`), and have the operator
+    present.
+  - Its endpoints and paging were tested only against a fake API; the first authorized run must
+    confirm the real 204/404 responses.
+
+  `reconcile` must exit 0 before any other work afterwards.
 - **Sequence**, stopping at the first failure:
   1. Record the environment and verify the image, binary and input hashes in the pod.
   2. Run the 14-case gate, which must be exact.
@@ -125,8 +164,10 @@ hardware is allocated.
      runs again before each unit, as on A10G. Each unit must complete with no lost batches, and
      every emitted candidate must be retained.
   4. Run the matched comparison: three interleaved pairs per stage, the sm89 candidate against
-     the v0.2.0 sm86 binary, on identical public input, range and filter. Startup, transfer,
-     compute and verification are reported separately.
+     the v0.2.0 sm86 binary, on identical public input, range and filter. Reported separately:
+     setup time and process wall time (from the grinder's own output), the steady-state batch
+     rate, and CPU verification time. Host–device transfer is **not** instrumented separately; it
+     sits inside process time and no separate transfer figure is claimed.
   5. Write `SHA256SUMS`, collect and verify locally, then delete the pod.
 - **Time and cost:** on A10G each full unit took about 500 s. The 4090 should be faster, but
   budget for A10G time: 14 cases plus 3 units plus 18 comparison samples is under 1 hour.
@@ -134,16 +175,21 @@ hardware is allocated.
   - Proposed cap: **$5**, about 5.6 h at $0.89/h. That covers one failed launch and setup
     overhead.
   - Track the balance before and after; it is not an invoice.
-- **Cleanup:** `delete-pod`, then a fresh `get-pod` must return 404 and `list-pods` must be empty.
-  No volumes or templates are created. Cleanup is verified before anything else happens.
+- **Cleanup:** the controller's `delete` (or `watch` at the deadline), then a fresh `get-pod`
+  must return 404 and `list-pods` must be empty. No volumes or templates are created. Cleanup is
+  verified, and `reconcile` passes, before anything else happens.
 
 ## Phase 4: independent verification (local, no cloud)
 
 1. Verify the retained archive's hashes, and bind every result to the image digest, the binary
    SHA-256 and the controller commit.
-2. **Consumer replay.** qsb-app (current `main`) replays all three unit outputs, and its CPU
-   verifier independently re-derives every emitted candidate, as with `consumer.json` on
-   18 November.
+2. **Consumer replay.** qsb-app's CPU verifier replays all three unit outputs and independently
+   re-derives every emitted candidate, as with `consumer.json` on 18 November. Current qsb-app
+   `main` cannot do this as is: v1 vaults accept only the kernel commits in `PICK2_KERNELS`, so it
+   rejects outputs whose `kernelCommit` is the new source commit before verifying them. Before
+   Phase 3, prepare a **reviewed, unmerged qsb-app branch** that adds that commit to the accepted
+   set. Pin the replay to that branch's commit and record it. Merging that branch is part of
+   enrollment, which is a separate decision.
 3. Write a record in `docs/pqb/` with:
    - what ran;
    - which checks passed or failed, and which were not executed;
@@ -156,7 +202,7 @@ hardware is allocated.
 
 - All 14 gate cases are exact before each unit, and the three full units complete with no
   failure, lost batch or deadline miss.
-- qsb-app replays every output and verifies every emitted candidate.
+- qsb-app, at the pinned replay branch, replays every output and verifies every emitted candidate.
 - The architecture guard refuses on a mismatched GPU (tested in CI on emulation, and on the pod
   by running the sm86-only check against sm_89 where feasible).
 - The complete receipts are retained and hash-verified, and cleanup is independently confirmed.
@@ -169,10 +215,11 @@ latency or cost on any transport.
 
 | AWS host harness | RunPod pod | Mitigation |
 |---|---|---|
-| `--network none` during compute | Pod has network | Network is used only for the clone; record it; no credentials in the pod |
+| `--network none` during compute | Pod has network | Network is used only for the hash-checked input fetch; record it; no credentials in the pod |
 | Read-only root, dropped capabilities | Writable container root | Hash-verify the binary and inputs immediately before and after the run |
 | Image pulled from an OCI archive copied to the host | Image pulled from GHCR by digest | Digest recorded and verified in the pod |
 | Results via the committed AWS controller | Chunked `exec-pod` transfer | Rehearsed and SHA-256 verified |
+| AWS controller terminates the instance at the deadline | Local deadline controller deletes the pod | Ledger before launch; verified deletion; `reconcile` before other work |
 | Host is a dedicated EC2 instance | Shared provider host | Record GPU UUID, clocks and power limit; report host identity |
 
 ## What this will not establish
@@ -191,8 +238,9 @@ Each is a separate go-ahead:
 
 1. Merge the Phase 0 code PR.
 2. Push the validation-only sm89 image to GHCR.
-3. RunPod spend: one RTX 4090, Secure Cloud, $5 cap, 90-minute deadline.
-4. Any publication, release tag or qsb-app enrollment, after review of the evidence.
+3. Open the qsb-app replay branch (review only, not merged or deployed).
+4. RunPod spend: one RTX 4090, Secure Cloud, $5 cap, 90-minute deadline.
+5. Any publication, release tag or qsb-app enrollment, after review of the evidence.
 
 Rollback is trivial at every step: v0.2.0 (sm86) stays the enrolled PQB release, and nothing
 here replaces it.
