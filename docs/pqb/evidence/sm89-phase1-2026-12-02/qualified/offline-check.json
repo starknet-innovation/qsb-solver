@@ -1,0 +1,1 @@
+{"solverCommit": "e62f9fb9b813031e5fac78ae82195e234cc3ba90", "binarySha256": "f66c5244c161920efc71e38ea39069548853a02d1845774890b2e6a419a7e393", "cudaArchitecture": "89", "architectureGuard": "refused without a GPU and on a mismatch; grinder not started", "installedWholeLogParserRegression": "passed; simulated grinder, >2 MiB log"}
