@@ -245,6 +245,15 @@ nohup caffeinate -i python3 $C watch --ledger $L --launch-id $ID > "$L/$ID.watch
 #   starting the watcher right after reserve is allowed (CONTROLLER.md): it deletes by exact name at the deadline
 ```
 
+Before the create, check that the RunPod MCP session acts in the **same account** as
+`RUNPOD_API_KEY`. The hosted MCP uses the account or team profile chosen at sign-in, which can
+differ from the key's; a pod created elsewhere would be invisible to `attach` and the watcher (empty
+listings and 404s, CONTROLLER.md "Account and key binding") and would bill past the deadline.
+MCP `get-account` → its `id` must equal the account id `reserve` printed (and `accountId` in
+`$L/$ID.json`). Save the response in `$CAP`. If they differ: **do not create**; run
+`python3 $C delete --ledger $L --launch-id $ID` (no pod exists, so it records `absent`), fix the
+MCP sign-in, and start again with a new launch id.
+
 4c. `create-pod` (MCP). Call `describe-tool` for `create-pod` first and fill the body from that
 schema; the committed tools do not define this body (see Gaps). Required content:
 - name exactly `qsb-pqb-$ID`;
@@ -267,6 +276,11 @@ Save the create response and a `get-pod` of `POD_ID` (image name, GPU, data cent
 per hour) in `$CAP`.
 
 ## 5. In the pod (`exec-pod`)
+
+Every call below is the MCP `exec-pod` tool with two arguments: `id` = `POD_ID` (required; the
+API is `POST /v2/pods/{id}/exec`) and `body` = the JSON object shown. For example 5a is
+`exec-pod {"id": "POD_ID", "body": {"command": ["nvidia-smi", …], "timeoutSeconds": 20}}`. It
+reaches only pods in the MCP session's own account (checked in 4b).
 
 `exec-pod` runs one argv per call (no shell unless `["sh","-c",…]`), waits at most 25 s
 (`timeoutSeconds` 1–25), caps stdout/stderr at 1 MiB each, and a command that outlives the wait
@@ -311,9 +325,11 @@ alone does not protect it; `setsid` puts it outside the `exec-pod` session:
 5e. Poll every few minutes (read-only; no shell needed):
 
 ```json
-{"command": ["python3", "-I", "-c", "import json,os,pathlib as p;r=p.Path('/root/result');print('exit-code:',(r/'exit-code.txt').read_text().strip() if (r/'exit-code.txt').exists() else None);j=json.loads((r/'result.json').read_text()) if (r/'result.json').exists() else {};print(j.get('status'),[(s['name'],s['status']) for s in j.get('steps',[])]);print('alive:',any(b'run_in_pod.py' in open('/proc/%s/cmdline'%d,'rb').read() for d in os.listdir('/proc') if d.isdigit() and os.path.exists('/proc/%s/cmdline'%d)));print(p.Path('/root/run.log').read_text()[-1500:])"], "timeoutSeconds": 20}
+{"command": ["python3", "-I", "-c", "import json,os,pathlib as p;r=p.Path('/root/result');print('exit-code:',(r/'exit-code.txt').read_text().strip() if (r/'exit-code.txt').exists() else None);j=json.loads((r/'result.json').read_text()) if (r/'result.json').exists() else {};print(j.get('status'),[(s['name'],s['status']) for s in j.get('steps',[])]);me=str(os.getpid());a=lambda d:[x for x in open('/proc/%s/cmdline'%d,'rb').read().split(b'\\0') if x];print('alive:',any(any(x.endswith(b'/tools/run_in_pod.py') for x in a(d)) for d in os.listdir('/proc') if d.isdigit() and d!=me and os.path.exists('/proc/%s/cmdline'%d)));print(p.Path('/root/run.log').read_text()[-1500:])"], "timeoutSeconds": 20}
 ```
 
+`alive` counts only another process with an argv element ending in `/tools/run_in_pod.py`: the
+poller excludes its own pid, and its `-c` source is one argument that does not end that way.
 Done when `exit-code.txt` exists (then `SHA256SUMS` exists too). Runner exit codes
 (README "CLI"): 0 every step passed; 1 a step failed (receipts retained); 2 `OUTDIR` existed or
 arguments invalid (no `exit-code.txt`; read `/root/run.log`). `alive: False` with no
