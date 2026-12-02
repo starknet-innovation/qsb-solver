@@ -13,6 +13,17 @@ Each row is [build, problem_set, kind, start, count, result]. Expectations:
 import gzip, json, sys
 from collections import Counter
 
+# The complete plan of a full (not --quick) gap_stress.py run: cases per (build, problem set, kind).
+# A file with any other inventory, including a truncated one, fails.
+EXPECTED = {
+    ('grind21', 'v1_round0', 'range'): 239, ('grind21', 'v1_round1', 'range'): 207,
+    ('grind21', 'old_round0', 'range'): 27, ('grind21', 'old_round1', 'range'): 28,
+    ('grind21', 'gap20_round0', 'refuse'): 1,
+    ('unchanged', 'old_round0', 'range'): 6, ('unchanged', 'old_round1', 'range'): 6,
+    ('unchanged', 'v1_round0', 'refuse'): 1,
+    ('grind20', 'gap20_round0', 'range'): 113,
+}
+
 
 def rows(path):
     opener = gzip.open if path.endswith('.gz') else open
@@ -23,8 +34,9 @@ def rows(path):
 
 
 def check(path):
-    problems, seen, control_mismatch = [], Counter(), 0
+    problems, seen, control_mismatch, inventory = [], Counter(), 0, Counter()
     for build, name, kind, start, count, r in rows(path):
+        inventory[(build, name, 'refuse' if kind == 'refuse' else 'range')] += 1
         seen[(build, 'refuse' if kind == 'refuse' else r.get('status'))] += 1
         where = f'{build} {name} {kind} {start}+{count}: {r.get("status")}'
         if kind == 'refuse':
@@ -42,7 +54,11 @@ def check(path):
         elif (r.get('status') != 'ok' or r.get('got') != r.get('want') or r.get('bad')
               or r.get('n4') or not r.get('bad_eq_four')):
             problems.append('positive case failed: ' + where)
-    if any(b == 'grind20' for b, _ in seen) and not control_mismatch:
+    if dict(inventory) != EXPECTED:
+        problems.append('case inventory differs from the full plan: %s' % sorted(
+            (k, inventory.get(k, 0), EXPECTED.get(k, 0)) for k in set(inventory) | set(EXPECTED)
+            if inventory.get(k, 0) != EXPECTED.get(k, 0)))
+    if not control_mismatch:
         problems.append('negative control never mismatched: the test did not reach the failure')
     if not any(k == 'refuse' for _, k in seen):
         problems.append('no refusal case ran')

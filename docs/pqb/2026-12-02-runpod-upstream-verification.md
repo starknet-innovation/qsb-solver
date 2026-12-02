@@ -61,7 +61,7 @@ vendored notices updated to upstream's bytes (see [ASSESSMENT](ASSESSMENT.md)).
 | Check | EU-RO-1 (2 GPUs) | US-IL-1 (6 GPUs) |
 |---|---|---|
 | Known-answer self-test (192 + 47 hits) | exact on both GPUs | exact on all 6 |
-| `tests.test_gpu` (GPU 0 only) | 2/2 OK | 2/2 OK |
+| `tests.test_gpu` (GPU 0 only) | 2/2 OK | 2/2 OK (reported on the pod; log not retained) |
 | Exit codes / `@lost` batches | all 0 / none | all 0 / none |
 | Hits re-derived by pqb | 7,200, no mismatch | 21,600, no mismatch |
 | Gate hits vs expectation, z-score (pin / r0 / r1) | 0.85 / −1.23 / −0.56 | 0.41 / −0.51 / −1.50 |

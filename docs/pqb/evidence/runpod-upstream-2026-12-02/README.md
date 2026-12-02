@@ -16,7 +16,8 @@ Record: [`../../2026-12-02-runpod-upstream-verification.md`](../../2026-12-02-ru
 |---|---|---|
 | Per-sample bench rows (track, rep, GPU, rc, trials, hits, lost, verified) | retained: 6 per stage (2 GPUs × 3 reps) | **not retained**: only the mean, min and max per stage, and per-GPU means, from 18 samples per stage (6 GPUs × 3 reps) |
 | Raw grinder logs, hit files, `results.json` | deleted with the pod | deleted with the pod |
-| Binary and source hashes, KAT result, `tests.test_gpu` result | retained | retained |
+| Binary and source hashes, KAT result | retained | retained |
+| `tests.test_gpu` result | retained | **not retained**: reported as 2/2 OK on the pod; the log was deleted with it |
 
 The US-IL-1 rates therefore cannot be independently re-aggregated from per-sample receipts.
 They are recorded as aggregates read on the pod before deletion. Treat them as reported
@@ -53,5 +54,6 @@ reference. The source names are files under `<extracted dir>/src`.
 unexpected cases. [`check_gap_stress.py`](check_gap_stress.py) is the strict verdict: it exits 1
 unless every positive case is `ok` with a complete hit set, each refusal case exits 4 with `slots
 too close`, and the 20-byte control mismatches only on, and at least once on, four-boundary
-blocks. Both retained result files pass:
+blocks, and the file's case inventory must equal the full plan exactly. Both retained result
+files pass:
 `python3 -I check_gap_stress.py gap-stress-7bb0227.jsonl.gz gap-stress-6ad5b68-gap21.jsonl.gz`.
