@@ -3,7 +3,7 @@
  "status": "HOLD",
  "upstream": {
   "repository": "https://github.com/fireblocks-labs/pqb",
-  "commit": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "commit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d",
   "adaptedFrom": "grinder/grind.cu",
   "adaptedFromSha256": "06ef837013dad6e3d6dce0e5368d8e20209041ec58dbc99ceeb6e521040bc865"
  },

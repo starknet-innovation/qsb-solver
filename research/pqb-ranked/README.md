@@ -2,7 +2,8 @@
 
 `grind.cu` is an adaptation of `grinder/grind.cu` from
 [fireblocks-labs/pqb](https://github.com/fireblocks-labs/pqb) at
-`82c7cba684899e5a069f5f1baf4931c59111d345` (MIT, Copyright (c) 2026 Fireblocks Ltd.). The
+`e99da3d2ed5d7e248bfdadb6f935ca837214572d` (MIT, Copyright (c) 2026 Fireblocks Ltd.). Upstream rewrote its history on 1 December 2026;
+the grinder files are byte-identical to `82c7cba`, the source of the v0.2.0 release. The
 unchanged upstream files, licence and notices are under [vendor/pqb](../../vendor/pqb); this
 build includes `common.cuh` and `ptx_field.cuh` from there. `source-lock.json` binds the bytes.
 It is **not** the upstream grinder and upstream's measurements do not describe it.

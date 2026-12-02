@@ -26,7 +26,8 @@ Compared on 2 December against the `82c7cba` import, file by file with sha256:
   infinite points). The adapted kernel's handling of them remains necessary.
 
 So the rewrite changed no CUDA source our worker builds on. Only the commit identity in
-the provenance records is now orphaned.
+the provenance records was orphaned. They were re-pinned to `e99da3d` on 2 December, with the
+vendored notices updated to upstream's bytes (see [ASSESSMENT](ASSESSMENT.md)).
 
 ## What ran
 

@@ -4,8 +4,14 @@ On 1 December Fireblocks rewrote PQB's history to one commit, `e99da3d2…`. The
 baseline named below is now on no upstream branch, though GitHub still served it by SHA on
 2 December. Every imported grinder file, and `LICENSE`, is byte-identical at `e99da3d`.
 Only `THIRD_PARTY_NOTICES.md` gained a row for a prebuilt checker we do not import. The
-v0.2.0 source, image and evidence below are therefore unaffected. The provenance records
-still name a commit that is no longer on a branch; re-pinning them is a separate review.
+v0.2.0 source, image and evidence below are therefore unaffected. On 2 December
+`vendor/pqb/provenance.json` and `research/pqb-ranked/source-lock.json` were re-pinned to
+`e99da3d`, with `comparisonBase` `82c7cba`. The vendored notices now carry upstream's new
+bytes. The compiled sources did not change, but the notices, provenance and lock are runtime
+inputs, so the next build is a new artifact identity, not v0.2.0. The published v0.1.0/v0.2.0
+descriptors, retained evidence and the `eccdd09` generator commit of the tested vectors are
+historical and stay as recorded. qsb-app's own `src/pqb-core/provenance.json` is a separate
+repository.
 
 Upstream's unmodified CUDA grinder at `e99da3d` was then built from source on 8 RTX 4090
 GPUs on RunPod. It passed upstream's exact known-answer self-test and GPU tests on every
