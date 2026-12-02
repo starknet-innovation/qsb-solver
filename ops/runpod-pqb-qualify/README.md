@@ -54,7 +54,12 @@ Stops at the first failure. The image under test is installed at `/opt/qsb-pqb` 
 Children get `PYTHONDONTWRITEBYTECODE=1`, no `QG_*`/`QSB_MEASURE_*` overrides and no
 credential-like variables (names matching key/token/secret/password/auth; the names, never the
 values, are recorded). Each runs in its own session and its process group is killed on timeout.
-No deadline is ever extended.
+No deadline is ever extended. Ambient runtime settings (`CUDA_*`, `NVIDIA_*`, `LD_*`, `OMP_*`,
+`MALLOC_*`, `__NV*`, `__GL*`) are recorded with their values in
+`environment/runtime-environment.json`. Those that skew timing or inject code
+(`CUDA_LAUNCH_BLOCKING`, `CUDA_INJECTION64_PATH`, `CUDA_DEVICE_WAITS_ON_EXCEPTION`,
+`CUDA_ENABLE_COREDUMP_ON_EXCEPTION`, `LD_PRELOAD`, `LD_AUDIT`) refuse the run before any compute
+unless empty or `0`.
 
 ### CLI
 

@@ -169,6 +169,20 @@ class RunPodAPI:
         raise _failed(Transient if status == 429 or status >= 500 else Hard,
                       f'GET {path}: HTTP {status}', record)
 
+    def pod_name(self, pod_id):
+        """(name, evidence) of a pod that exists; raises on 404 or any other failure."""
+        path = '/pods/' + urllib.parse.quote(pod_id, safe='')
+        status, body = self.request('GET', path)
+        record = self.evidence('GET', path, status, body)
+        if status != 200:
+            raise _failed(Transient if status == 429 or status >= 500 else Hard,
+                          f'GET {path}: HTTP {status}', record)
+        try:
+            name = json.loads(body)['name']
+        except (ValueError, KeyError, TypeError):
+            raise _failed(Hard, f'GET {path}: malformed body', record) from None
+        return name, record
+
     def account_id(self):
         """The id of the account the key belongs to (GET /account; docs.runpod.io
         api-reference-v2/account/get-your-account, checked 2026-12-02). The email is not kept."""
@@ -213,8 +227,8 @@ class RunPodAPI:
             if not pagination.get('hasNextPage'):
                 return pods
             cursor = pagination.get('nextCursor')
-            if not cursor:
-                raise Hard('GET /pods: hasNextPage without nextCursor')
+            if not isinstance(cursor, str) or not cursor:
+                raise Hard('GET /pods: hasNextPage without a non-empty string nextCursor')
         raise Transient(f'GET /pods: more than {LIST_PAGE_LIMIT} pages')
 
 
@@ -426,6 +440,22 @@ class Controller:
     def attach(self, launch_id, pod_id):
         if not POD_ID.match(pod_id or ''):
             raise Refused('pod id must match ' + POD_ID.pattern)
+        entry = self.ledger.load(launch_id)
+        # Cleanup deletes the attached id unconditionally, so it must be this launch's pod: same
+        # key and account as the reservation, and the reserved name at RunPod.
+        if key_fingerprint(self.api._key()) != entry['keyFingerprint']:
+            raise Refused('this API key is not the one the launch was reserved with')
+        try:
+            account = self.api.account_id()
+            name, evidence = self.api.pod_name(pod_id)
+        except (Transient, Hard) as error:
+            raise Refused(f'cannot confirm pod {pod_id} at RunPod: {self.api.scrub(error)}; nothing '
+                          f'attached. A pod named {entry["podName"]} is still found by name during cleanup') from None
+        if account != entry['accountId']:
+            raise Refused(f'this key belongs to account {account}, not {entry["accountId"]}')
+        if name != entry['podName']:
+            raise Refused(f'pod {pod_id} is named {name!r}, not the reserved {entry["podName"]!r}; '
+                          'nothing attached (check the id)')
         now = self.clock()
         with self.ledger.lock():
             entry = self.ledger.load(launch_id)
@@ -435,7 +465,7 @@ class Controller:
                 raise Refused(f'launch {launch_id} is {entry["state"]}; cannot attach')
             previous = entry['state']
             entry.update(podId=pod_id, state='launched', attachedAt=now)
-            event(entry, now, 'attach', podId=pod_id, previousState=previous)
+            event(entry, now, 'attach', podId=pod_id, previousState=previous, verifiedPod=evidence)
             self.ledger.save(entry)
         if now >= entry['deadline']:
             self.warn(f'WARNING: attached after the deadline {iso(entry["deadline"])}; delete it now')
@@ -666,7 +696,7 @@ def main(argv=None, http=None, base=None, env=None, clock=time.time, sleep=time.
         if attempts < 1:
             raise Refused('--max-attempts must be at least 1')
         control = Controller(ledger, api=api, clock=clock, sleep=sleep, out=out, err=err, max_attempts=attempts)
-        if args.command in ('reserve', 'watch', 'delete', 'reconcile'):
+        if args.command in ('reserve', 'attach', 'watch', 'delete', 'reconcile'):
             api._key()  # fail before blocking for hours, not at the deadline
         if args.command == 'reserve':
             return control.reserve(args.launch_id, args.pod_name, args.deadline, args.budget_usd, args.hourly_usd)

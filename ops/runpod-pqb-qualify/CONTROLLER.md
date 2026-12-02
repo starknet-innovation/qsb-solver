@@ -50,6 +50,7 @@ L=~/qsb-private/runpod-ledger/sm89-phase3         # outside the checkout
 C=ops/runpod-pqb-qualify/controller.py
 DEADLINE=$(( $(date +%s) + 90*60 ))                # fixed; never extended
 ID=sm89-p3-$(date -u +%Y%m%dT%H%M%SZ)
+export RUNPOD_API_KEY=...   # first: every command below uses it; this shell only, never the pod
 
 # 1. Before the create call. Price from a fresh get-gpu-type read.
 python3 $C reserve --ledger $L --launch-id $ID --pod-name qsb-pqb-$ID \
@@ -61,7 +62,6 @@ python3 $C reserve --ledger $L --launch-id $ID --pod-name qsb-pqb-$ID \
 #      then reconcile (step 5). Never retry the create.
 
 # 3. Immediately start the watcher in the background (macOS: caffeinate keeps the machine awake).
-export RUNPOD_API_KEY=...   # in this shell only; not in the pod
 nohup caffeinate -i python3 $C watch --ledger $L --launch-id $ID > "$L/$ID.watch.log" 2>&1 &
 #    Linux: nohup systemd-inhibit python3 $C watch ... &   (or plain nohup)
 
@@ -79,8 +79,8 @@ its exact recorded name, so it still deletes a pod whose `attach` never happened
 
 | Command | Effect |
 |---|---|
-| `reserve` | Refuses a past deadline, an over-cap reservation, a reused launch id or pod name. State `reserved`. No API call. |
-| `attach` | Records the pod id once (`launched`). Refuses a second attach. Allowed from `reserved`, `unknown` or `absent`. |
+| `reserve` | Needs `RUNPOD_API_KEY`. Reads the account (`GET /v2/account`) and lists pods (read-only); refuses a pod name that already exists, a past deadline, an over-cap reservation, a reused launch id or pod name. Records the account id and key fingerprint. State `reserved`. |
+| `attach` | Needs the reservation's key. Reads the pod (`GET /v2/pods/{id}`) and refuses unless it exists in the same account with exactly the reserved name, so a mistyped id is never a deletion target. Records the pod id once (`launched`). Refuses a second attach. Allowed from `reserved`, `unknown` or `absent`. |
 | `unknown` | `reserved` → `unknown`; still counted against the cap until reconciled. |
 | `watch` | Polls the ledger every 30 s until the deadline, then cleans up. Exits 0 early if the entry is already resolved. `--now EPOCH` is for testing only and can only bring the action earlier. Refuses to start without `RUNPOD_API_KEY`. |
 | `delete` | Cleans up now. |

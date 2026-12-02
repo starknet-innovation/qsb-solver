@@ -63,6 +63,11 @@ COMPARISON_STAGES = ('pin', 'round0', 'round1')
 CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH', re.I)
 RECORDED_ENV = ('RUNPOD_POD_ID', 'RUNPOD_DC_ID', 'RUNPOD_GPU_COUNT', 'RUNPOD_CPU_COUNT',
                 'CUDA_VERSION', 'NVIDIA_VISIBLE_DEVICES')
+# Ambient runtime settings that change GPU or process behaviour reach every child, so their values
+# are recorded (credential-like names excluded); those that skew timing or inject code are refused.
+RUNTIME_ENV_PREFIXES = ('CUDA_', 'NVIDIA_', '__NV', '__GL', 'LD_', 'OMP_', 'MALLOC_')
+REFUSED_RUNTIME_ENV = ('CUDA_LAUNCH_BLOCKING', 'CUDA_INJECTION64_PATH', 'CUDA_DEVICE_WAITS_ON_EXCEPTION',
+                       'CUDA_ENABLE_COREDUMP_ON_EXCEPTION', 'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH_FORCE')
 HEX64 = re.compile(r'[0-9a-f]{64}')
 REPOSITORY = 'starknet-innovation/qsb-solver'          # fetch_inputs.REPOSITORY
 PLAN_FORMAT = 'qsb-pqb-runpod-fetch-plan-v1'           # stage_inputs.PLAN_FORMAT
@@ -314,6 +319,13 @@ class Runner:
         env = self.out / 'environment'
         env.mkdir()
         self.bind_source(env)
+        runtime = {k: v for k, v in sorted(os.environ.items())
+                   if k.startswith(RUNTIME_ENV_PREFIXES) and not CREDENTIAL_NAME.search(k)}
+        write_json(env / 'runtime-environment.json', runtime)
+        refused = sorted(k for k in REFUSED_RUNTIME_ENV if os.environ.get(k, '') not in ('', '0'))
+        if refused:
+            raise StepFailed('ambient runtime overrides would skew or instrument the run: %s'
+                             % ', '.join('%s=%s' % (k, os.environ[k]) for k in refused))
         self.require_time(START_MIN_REMAINING, 'the whole sequence')
         identity = dict(cudaArchitecture=self.cuda_arch, expectedDevice=NATIVE_DEVICES[self.cuda_arch],
                         imageRef=self.image_ref, sourceCommit=self.source_commit, python=sys.version,

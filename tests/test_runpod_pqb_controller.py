@@ -404,8 +404,8 @@ class ControllerTest(unittest.TestCase):
         self.clock.now = T0 + 91 * 60                   # past the deadline: an absence would settle
 
         def late_create():
-            # The create lands under another name; attach records it while cleanup is listing.
-            self.api.pods['podZ'] = {'id': 'podZ', 'name': 'renamed', 'status': 'RUNNING'}
+            # The create lands late; attach records it while cleanup is listing.
+            self.api.pods['podZ'] = {'id': 'podZ', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
             ctl.main(['attach', '--ledger', str(self.ledger), '--launch-id', 'l1', '--pod-id', 'podZ'],
                      http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
                      sleep=self.clock.sleep, out=io.StringIO(), err=io.StringIO())
@@ -491,6 +491,34 @@ class ControllerTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertEqual(self.entry()['state'], 'cleanup-unverified')
                 self.assertIn('pod1', self.api.pods)
+
+    # -- fourth Codex review: attach binding, cursor shape
+
+    def test_attach_refuses_an_id_that_is_not_the_reserved_pod(self):
+        self.assertEqual(self.reserve(), 0)
+        self.api.pods['unrelated'] = {'id': 'unrelated', 'name': 'someone-elses-job', 'status': 'RUNNING'}
+        self.assertEqual(self.run_cli('attach', '--launch-id', 'l1', '--pod-id', 'unrelated'), 2)
+        self.assertIn('not the reserved', self.err.getvalue())
+        self.assertEqual(self.run_cli('attach', '--launch-id', 'l1', '--pod-id', 'missing1'), 2)
+        self.assertIsNone(self.entry()['podId'])
+        self.assertEqual(self.entry()['state'], 'reserved')
+        # Cleanup therefore never targets the unrelated pod.
+        self.clock.now = T0 + 91 * 60
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertIn('unrelated', self.api.pods)
+
+    def test_non_string_cursor_is_a_hard_failure_not_a_crash(self):
+        self.launch()
+        for cursor in (7, ['x'], {'a': 1}, ''):
+            with self.subTest(cursor=cursor):
+                self.api.script[('GET', 'list')] = [
+                    (200, json.dumps({'pods': [], 'pagination': {'hasNextPage': True, 'nextCursor': cursor}}))]
+                code = ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1',
+                                 '--max-attempts', '1'], http=self.api, base=BASE,
+                                env={ctl.API_KEY_ENV: KEY}, clock=self.clock, sleep=self.clock.sleep,
+                                out=self.out, err=self.err)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.entry()['state'], 'cleanup-unverified')
 
 if __name__ == '__main__':
     unittest.main()

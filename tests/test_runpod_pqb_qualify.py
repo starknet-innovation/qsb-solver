@@ -393,6 +393,28 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn('not-a-real-key', ''.join(p.read_text(errors='replace')
                                                    for p in self.out.rglob('*') if p.is_file()))
 
+    def test_ambient_cuda_overrides_are_recorded_or_refused(self):
+        os.environ['CUDA_CACHE_MAXSIZE'] = '1073741824'
+        try:
+            status = self.fx.runner(self.out).run()
+        finally:
+            del os.environ['CUDA_CACHE_MAXSIZE']
+        self.assertEqual(status, 0)
+        runtime = json.loads((self.out / 'environment/runtime-environment.json').read_text())
+        self.assertEqual(runtime['CUDA_CACHE_MAXSIZE'], '1073741824')
+        for name, value in (('CUDA_LAUNCH_BLOCKING', '1'), ('LD_PRELOAD', '/tmp/x.so')):
+            out = self.root / ('refused-' + name)
+            os.environ[name] = value
+            try:
+                status = self.fx.runner(out).run()
+            finally:
+                del os.environ[name]
+            self.assertEqual(status, 1)
+            result = json.loads((out / 'result.json').read_text())
+            steps = {s['name']: s for s in result['steps']}
+            self.assertIn(name, steps['environment']['error'])
+            self.assertFalse((out / 'gate').exists())               # refused before any compute
+
 
     # ----- self-binding: refused in the environment step, before nvidia-smi or any child -----
     def refused(self, message, **overrides):
