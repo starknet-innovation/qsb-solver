@@ -30,16 +30,25 @@ REQUIRED = {'grind', 'pqb_handler.py', 'pqb_ranges.py'}
 MAX_PROBLEM = 100000
 MAX_CANDIDATES = 32
 TIMEOUT_SECONDS = 840                          # under a 900-second job limit, so a slow unit ends as 'interrupted'
+ARCHITECTURES = ('86', '89')                   # build.py's accepted CUDA_ARCH values
+GPU_QUERY = ['nvidia-smi', '--query-gpu=compute_cap', '--format=csv,noheader']
+GPU_QUERY_SECONDS = 30
 _INT_KEYS = {'gate_bits', 'gate_tag', 'K', 'npts', 'nenc', 'H', 'preimage_len', 'seq_off',
              'lt_off', 't', 'n_slots', 'slot_len'}
 _HEX64 = re.compile('[0-9a-f]{64}')
 _UINT = re.compile('0|[1-9][0-9]{0,9}')
+_COMPUTE_CAP = re.compile('[1-9][0-9]?\\.[0-9]')
+
+
+class ArchitectureRefused(RuntimeError):
+    """The visible GPUs are not the architecture this binary was built and qualified for."""
 
 
 def release_binding(root=ROOT):
     binding = json.loads((root / 'binding.json').read_bytes())
     if (binding.get('format') != 'qsb-pqb-candidate-v1' or binding.get('status') != 'HOLD'
             or not re.fullmatch('[a-f0-9]{40}', binding.get('solverCommit', ''))
+            or binding.get('cudaArchitecture') not in ARCHITECTURES
             or set(binding.get('files', {})) != REQUIRED):
         raise ValueError('Invalid PQB release binding')
     for name, expected in binding['files'].items():
@@ -47,6 +56,44 @@ def release_binding(root=ROOT):
         if file.is_symlink() or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
             raise ValueError('Installed PQB artifact mismatch: ' + name)
     return binding
+
+
+def gpu_compute_capabilities():
+    """nvidia-smi's raw `compute_cap` output: one line per visible GPU, such as `8.6`."""
+    try:
+        done = subprocess.run(GPU_QUERY, capture_output=True, text=True, timeout=GPU_QUERY_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ArchitectureRefused('GPU architecture refused: nvidia-smi query failed: '
+                                  + type(error).__name__) from None
+    if done.returncode != 0:
+        raise ArchitectureRefused('GPU architecture refused: nvidia-smi exited with status %d'
+                                  % done.returncode)
+    return done.stdout
+
+
+def require_architecture(binding, query=None):
+    """Refuse unless every visible GPU reports exactly the binary's compute capability.
+
+    An sm_86 binary would run on an 8.9 device, but it was never qualified there: refuse it too.
+    """
+    expected = binding['cudaArchitecture']
+    try:
+        output = (gpu_compute_capabilities if query is None else query)()
+    except ArchitectureRefused:
+        raise
+    except Exception as error:
+        raise ArchitectureRefused('GPU architecture refused: compute capability query failed: '
+                                  + type(error).__name__) from None
+    lines = output.splitlines() if isinstance(output, str) else []
+    if not lines or not all(_COMPUTE_CAP.fullmatch(line.strip()) for line in lines):
+        raise ArchitectureRefused('GPU architecture refused: unreadable compute capability %r'
+                                  % (output if isinstance(output, str) else type(output).__name__)[:200])
+    found = sorted({line.strip().replace('.', '') for line in lines})
+    if found != [expected]:
+        raise ArchitectureRefused('GPU architecture refused: binary is sm_%s, visible GPUs report '
+                                  'compute capability %s' % (expected, ', '.join(
+                                      line.strip() for line in lines)))
+    return expected
 
 
 def parse_problem(raw, stage):
@@ -196,10 +243,13 @@ def work_directory(evidence_directory=None):
         yield work                           # retain problem, log and hits even on failure
 
 
-def handler(event, root=ROOT, timeout=TIMEOUT_SECONDS, *, evidence_directory=None):
+def handler(event, root=ROOT, timeout=TIMEOUT_SECONDS, *, evidence_directory=None, gpu_query=None):
+    """`gpu_query` replaces the nvidia-smi query in tests; it returns the query's raw output."""
     binding = release_binding(root)
     data = event['input']
     raw, unit = validate_request(data, binding['solverCommit'])
+    # Before any work, including the evidence directory: raises, so no result claims anything.
+    require_architecture(binding, gpu_query)
     stage = data['stage']
     shape = SHAPES[stage]
     with work_directory(evidence_directory) as work:

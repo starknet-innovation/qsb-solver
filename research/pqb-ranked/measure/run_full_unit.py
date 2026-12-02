@@ -1,6 +1,9 @@
 """One production-sized PQB unit, through the bound worker, with durable public receipts.
 
-    python3 run_full_unit.py BUNDLE RESULTS pinning|round0|round1
+    python3 run_full_unit.py BUNDLE RESULTS pinning|round0|round1 [86|89]
+
+The optional architecture is the operator's expectation (default 86, the A10G target);
+it is never taken from the bundle being checked.
 
 No launch, retries, smaller-unit option or timeout override. See FULL-UNIT.md.
 The development reference stays in the validation bundle, outside the worker image.
@@ -15,7 +18,16 @@ import time
 from pathlib import Path
 
 STAGES = ('pinning', 'round0', 'round1')
+# Expected compute architecture -> the only native device credited for it. Mirrors the
+# architectures worker/pqb/build.py accepts; anything else is refused.
+NATIVE_DEVICES = {'86': 'A10G', '89': 'RTX 4090'}
 RUNTIME = 'ghcr.io/starknet-innovation/qsb-solver@sha256:6b4ac63b897cd5a78223d7e14dc333b002dc50a1db75a5615b0734d2be6fbf48'
+
+
+def cuda_architecture(value='86'):
+    if not isinstance(value, str) or value not in NATIVE_DEVICES:
+        raise ValueError('expected CUDA architecture must be 86 or 89')
+    return value
 
 
 def sha256(path):
@@ -108,7 +120,8 @@ def verify_candidate(reference, prob, stage, unit, line):
     return {'candidate': line, 'nonce': str(nonce), 'digest': digest.hex()}
 
 
-def run_case(bundle, results, stage, attempt, worker, reference):
+def run_case(bundle, results, stage, attempt, worker, reference, cuda_arch='86'):
+    device = NATIVE_DEVICES[cuda_architecture(cuda_arch)]
     raw = (bundle / 'fixtures' / ('pin.txt' if stage == 'pinning' else stage + '.txt')).read_bytes()
     if raw.count(b'gate_bits 12\n') != 1:
         raise ValueError('unexpected fixture gate')
@@ -154,19 +167,20 @@ def run_case(bundle, results, stage, attempt, worker, reference):
     row['gateCountSanity'] = abs(response['gateHits'] - mean) <= 6 * math.sqrt(mean) + 6
     row['jobSeconds'] = time.monotonic() - begin
     row['pass'] = row['gateCountSanity'] and row['jobSeconds'] < worker.TIMEOUT_SECONDS
-    row['nativeDevice'] = len(setups) == 1 and 'A10G' in setups[0].get('device', '')
+    row['nativeDevice'] = len(setups) == 1 and device in setups[0].get('device', '')
     write_json(results / 'unit.json', row)
     return row
 
 
-def run(bundle, results, stage):
+def run(bundle, results, stage, cuda_arch='86'):
     bundle, results = Path(bundle).resolve(), Path(results).resolve()
     if stage not in STAGES:
         raise ValueError('invalid stage')
+    cuda_arch = cuda_architecture(cuda_arch)
     results.mkdir()                            # persistent one-shot marker before any compute
     start = time.monotonic()
     out = {'format': 'qsb-pqb-full-unit-result-v1', 'status': 'incomplete', 'stage': stage,
-           'evidenceKind': 'native A10G unit validation; not a full solve or completeness proof'}
+           'evidenceKind': 'native %s unit validation; not a full solve or completeness proof' % NATIVE_DEVICES[cuda_arch]}
     write_json(results / 'result.json', out)
     try:
         if any(k.startswith(('QG_', 'QSB_MEASURE_')) for k in os.environ):
@@ -185,7 +199,7 @@ def run(bundle, results, stage):
         receipt = json.loads((bundle / 'build-receipt.json').read_text())
         if (manifest['sourceCommit'] != binding['solverCommit'] or manifest['runtimeImage'] != RUNTIME
                 or manifest['contractSha256'] != canonical_hash(contract)
-                or receipt['binarySha256'] != binding['files']['grind'] or receipt['cudaArchitecture'] != '86'
+                or receipt['binarySha256'] != binding['files']['grind'] or receipt['cudaArchitecture'] != cuda_arch
                 or plan != {'searchVersion': ranges.VERSION, 'attempts': largest_units(ranges)}):
             raise ValueError('bundle identity or full-unit plan mismatch')
         if sha256(bundle / 'grind-ranked') != binding['files']['grind']:
@@ -203,7 +217,7 @@ def run(bundle, results, stage):
             raise ValueError('small-range correctness preflight failed; full unit not started')
         if time.monotonic() - start > 75:
             raise ValueError('preflight exceeded time allowance; full unit not started')
-        out['unit'] = run_case(bundle, results, stage, plan['attempts'][stage], worker, reference)
+        out['unit'] = run_case(bundle, results, stage, plan['attempts'][stage], worker, reference, cuda_arch)
         out['status'] = 'passed' if out['unit']['pass'] and out['unit']['nativeDevice'] else 'failed'
     except Exception as error:                 # retain failure; never automatically replay work
         out.update(status='failed', error='%s: %s' % (type(error).__name__, str(error)[:500]))

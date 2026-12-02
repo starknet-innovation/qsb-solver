@@ -1,8 +1,9 @@
 """Prepare a full-unit validation bundle from this clean, pushed commit's CI artifact.
 
-    python3 scripts/prepare_pqb_full_unit_bundle.py BINARIES_DIR OUT_DIR
+    python3 scripts/prepare_pqb_full_unit_bundle.py BINARIES_DIR OUT_DIR [86|89]
 
 No cloud calls or launches. The artifact is pqb-measure-binaries-sm86 from a push run.
+The optional architecture (default 86) is the operator's expectation, never the artifact's claim.
 """
 import importlib.util
 import json
@@ -27,7 +28,9 @@ def module(name, path):
     return loaded
 
 
-def prepare(binaries, out):
+def prepare(binaries, out, cuda_arch='86'):
+    if cuda_arch not in ('86', '89'):
+        raise SystemExit('expected CUDA architecture must be 86 or 89')
     commit = measurement.git('rev-parse', 'HEAD')
     if measurement.git('status', '--porcelain'):
         raise SystemExit('checkout is not clean')
@@ -42,8 +45,8 @@ def prepare(binaries, out):
     receipt = json.loads((Path(binaries) / 'build-receipt.json').read_text())
     if (Path(binaries) / 'source-event').read_text().strip() != 'push':
         raise SystemExit('full-unit validation requires the push workflow artifact')
-    if receipt.get('format') != 'qsb-pqb-build-receipt-v1' or receipt.get('cudaArchitecture') != '86':
-        raise SystemExit('full-unit validation requires the native sm86 CI receipt')
+    if receipt.get('format') != 'qsb-pqb-build-receipt-v1' or receipt.get('cudaArchitecture') != cuda_arch:
+        raise SystemExit('full-unit validation requires the native sm%s CI receipt' % cuda_arch)
     measurement.prepare(binaries, out)           # clean source identity, artifact hashes, lock, fixtures
     out = Path(out)
     worker = out / 'worker'
@@ -52,7 +55,7 @@ def prepare(binaries, out):
     for name in ('pqb_handler.py', 'pqb_ranges.py'):
         shutil.copy(ROOT / 'worker/pqb' / name, worker / name)
     binding = {'format': 'qsb-pqb-candidate-v1', 'status': 'HOLD', 'solverCommit': commit,
-               'cudaArchitecture': '86', 'files': {name: measurement.sha256(worker / name)
+               'cudaArchitecture': cuda_arch, 'files': {name: measurement.sha256(worker / name)
                                                   for name in ('grind', 'pqb_handler.py', 'pqb_ranges.py')}}
     (worker / 'binding.json').write_text(json.dumps(binding, indent=1, sort_keys=True) + '\n')
     shutil.copy(ROOT / 'contracts/pqb-ranked-v2.json', out / 'contract.json')

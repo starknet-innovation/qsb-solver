@@ -49,6 +49,10 @@ class FullUnitTest(unittest.TestCase):
         with patch.object(packaging.measurement, 'git', side_effect=lambda *args: self.git[args]):
             self.digest = packaging.prepare(artifact, self.bundle)
         self.results = self.root / 'results'
+        # No GPU here: a test-only fake nvidia-smi answer matching the bundle's sm_86 binding.
+        gpu = patch.object(worker, 'gpu_compute_capabilities', return_value='8.6\n')
+        gpu.start()
+        self.addCleanup(gpu.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -139,6 +143,35 @@ class FullUnitTest(unittest.TestCase):
         (self.bundle / 'worker/grind').write_bytes(b'corrupt')
         out = runner.run(self.bundle, self.root / 'tampered', 'pinning')
         self.assertIn('bundle input mismatch', out['error'])
+
+    def test_expected_architecture_binds_receipt_and_binding_both_ways(self):
+        sys.path.insert(0, str(ROOT / 'research/pqb-ranked/measure'))
+        import run_measure
+        out = runner.run(self.bundle, self.root / 'sm86-as-89', 'pinning', '89')
+        self.assertIn('bundle identity', out['error'])            # sm86 bundle, sm89 expected
+        with patch.object(packaging.measurement, 'git', side_effect=lambda *args: self.git[args]):
+            with self.assertRaises(SystemExit):
+                packaging.prepare(self.artifact, self.root / 'refused-89', '89')
+            with self.assertRaises(SystemExit):
+                packaging.prepare(self.artifact, self.root / 'refused-90', '90')
+            receipt = json.loads((self.artifact / 'build-receipt.json').read_text())
+            receipt['cudaArchitecture'] = '89'
+            (self.artifact / 'build-receipt.json').write_text(json.dumps(receipt))
+            names = ('grind-ranked', 'grind-upstream', 'build-receipt.json', 'source-commit', 'source-event')
+            (self.artifact / 'SHA256SUMS').write_text(''.join('%s  %s\n' % (runner.sha256(self.artifact / n), n)
+                                                              for n in names))
+            with self.assertRaises(SystemExit):                     # the default still expects sm86
+                packaging.prepare(self.artifact, self.root / 'refused-86')
+            packaging.prepare(self.artifact, self.root / 'bundle89', '89')
+        bundle = self.root / 'bundle89'
+        self.assertEqual(json.loads((bundle / 'worker/binding.json').read_text())['cudaArchitecture'], '89')
+        out = runner.run(bundle, self.root / 'sm89-as-86', 'pinning')
+        self.assertIn('bundle identity', out['error'])            # sm89 bundle, default sm86 expected
+        with patch.object(run_measure, 'correctness', return_value=[{'pass': False}]), patch.object(worker, 'handler') as launch:
+            out = runner.run(bundle, self.root / 'sm89', 'pinning', '89')
+        self.assertIn('small-range correctness preflight failed', out['error'])   # identity accepted
+        self.assertIn('RTX 4090', out['evidenceKind'])
+        launch.assert_not_called()
 
     def test_candidate_membership_selectors_and_gate_are_independent(self):
         prob = reference.load(self.bundle / 'fixtures/pin.txt')

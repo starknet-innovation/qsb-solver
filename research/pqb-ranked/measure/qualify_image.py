@@ -45,8 +45,11 @@ def verify_gate(gate):
         raise ValueError('Incomplete public gate inventory')
 
 
-def run(gate, result, stage):
+def run(gate, result, stage, cuda_arch='86'):
+    """cuda_arch is the operator's expected architecture (default 86), never read from the gate or image."""
     gate, result = Path(gate).resolve(), Path(result).resolve()
+    if cuda_arch not in ('86', '89'):
+        raise ValueError('Expected CUDA architecture must be 86 or 89')
     result.mkdir()  # one-shot marker before importing code or executing native work
     # Import the durable receipt helper only after checking its external gate hashes.
     verify_gate(gate)
@@ -68,7 +71,7 @@ def run(gate, result, stage):
         if binding != expected_binding:
             raise ValueError('Installed image binding differs from verified build artifact')
         receipt = json.loads((installed/'build-receipt.json').read_text())
-        if receipt['binarySha256'] != binding['files']['grind'] or receipt['cudaArchitecture'] != '86':
+        if receipt['binarySha256'] != binding['files']['grind'] or receipt['cudaArchitecture'] != cuda_arch:
             raise ValueError('Installed compiler/binary identity differs')
         contract = json.loads((gate/'contract.json').read_text())
         for vector in contract['cases']:
@@ -119,7 +122,7 @@ def run(gate, result, stage):
                 raise ValueError('Native correctness failed; full unit not started')
             if time.monotonic()-started > 75:
                 raise ValueError('Preflight exceeded its allowance; full unit not started')
-            out['unit'] = full.run_case(bundle,result,stage,full.largest_units(ranges)[stage],worker,reference)
+            out['unit'] = full.run_case(bundle,result,stage,full.largest_units(ranges)[stage],worker,reference,cuda_arch)
             out['status'] = 'passed' if out['unit']['pass'] and out['unit']['nativeDevice'] else 'failed'
     except Exception as error:
         out.update(status='failed',error=type(error).__name__+': '+str(error)[:500])

@@ -26,6 +26,21 @@ RUNTIME_INPUTS = (
 )
 
 
+# Mirror worker/pqb/build.py. The expected architecture is always an explicit caller input,
+# defaulting to the published sm86 target; it is never read from the artifact under review.
+CUDA_ARCHITECTURES = ('86', '89')
+
+
+def cuda_architecture(value='86'):
+    if not isinstance(value, str) or value not in CUDA_ARCHITECTURES:
+        raise ValueError('Expected CUDA architecture must be 86 or 89')
+    return value
+
+
+def expected_flags(cuda_arch='86'):
+    return ['-O3', '-std=c++17', '-arch=sm_' + cuda_architecture(cuda_arch), '-I', '/src/vendor/pqb/grinder']
+
+
 def sha(value):
     return hashlib.sha256(value).hexdigest()
 
@@ -78,7 +93,8 @@ def evidence_bytes(evidence, name, row):
     return raw
 
 
-def prepare(evidence, review_commit):
+def prepare(evidence, review_commit, cuda_arch='86'):
+    cuda_arch = cuda_architecture(cuda_arch)
     evidence = Path(evidence)
     manifest_raw = (evidence / 'manifest.json').read_bytes()
     manifest = json.loads(manifest_raw)
@@ -113,7 +129,7 @@ def prepare(evidence, review_commit):
         raise ValueError('Expected one linux/amd64 manifest')
     if (binding != image['binding'] or binding.get('format') != 'qsb-pqb-candidate-v1'
             or binding.get('status') != 'HOLD' or binding.get('solverCommit') != commit
-            or binding.get('cudaArchitecture') != '86'
+            or binding.get('cudaArchitecture') != cuda_arch
             or set(binding.get('files', {})) != {'grind', 'pqb_handler.py', 'pqb_ranges.py'}
             or any(not re.fullmatch('[a-f0-9]{64}', value) for value in binding['files'].values())):
         raise ValueError('Invalid PQB image binding')
@@ -122,8 +138,8 @@ def prepare(evidence, review_commit):
     if (receipt.get('format') != 'qsb-pqb-build-receipt-v1' or receipt.get('status') != 'HOLD'
             or receipt.get('binarySha256') != binding['files']['grind']
             or receipt.get('sourceLockSha256') != sha(lock_raw) or receipt.get('sourceLock') != lock
-            or receipt.get('cudaArchitecture') != '86'
-            or receipt.get('flags') != ['-O3', '-std=c++17', '-arch=sm_86', '-I', '/src/vendor/pqb/grinder']):
+            or receipt.get('cudaArchitecture') != cuda_arch
+            or receipt.get('flags') != expected_flags(cuda_arch)):
         raise ValueError('Build receipt differs from source/binary identity')
     for path, expected in lock['sources'].items():
         if sha(source(commit, path)) != expected:
@@ -163,7 +179,7 @@ def prepare(evidence, review_commit):
     return dict(format='qsb-pqb-descriptor-proposal-v1', status='HOLD',
                 imageReferenceStatus='prospective-unpublished', publicationVerified=False,
                 enrollmentApproved=False, solver=solver,
-                binding=dict(target='aws-sm86', evidenceManifestSha256=sha(manifest_raw),
+                binding=dict(target='aws-sm' + cuda_arch, evidenceManifestSha256=sha(manifest_raw),
                              evidenceFilesChecked=len(files), contractFileSha256=sha(contract),
                              imageSourceCommit=commit, reviewedSourceCommit=review_commit,
                              amd64ManifestDigest=platforms[0]['digest'], privateValidationImage=image['image'],
@@ -180,8 +196,10 @@ def main():
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--review-commit', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cuda-arch', choices=CUDA_ARCHITECTURES, default='86',
+                        help='architecture the evidence must have been built for (default: 86)')
     args = parser.parse_args()
-    value = prepare(args.evidence, args.review_commit)
+    value = prepare(args.evidence, args.review_commit, args.cuda_arch)
     with args.output.open('x') as output:
         output.write(json.dumps(value, indent=2) + '\n')
 
