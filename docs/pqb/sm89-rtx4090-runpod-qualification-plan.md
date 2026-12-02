@@ -204,12 +204,13 @@ The operator's step-by-step commands, receipts, abort branches and the gaps stil
 1. Verify the retained archive's hashes, and bind every result to the image digest, the binary
    SHA-256 and the controller commit.
 2. **Consumer replay.** qsb-app's CPU verifier replays all three unit outputs and independently
-   re-derives every emitted candidate, as with `consumer.json` on 18 November. Current qsb-app
-   `main` cannot do this as is: v1 vaults accept only the kernel commits in `PICK2_KERNELS`, so it
-   rejects outputs whose `kernelCommit` is the new source commit before verifying them. Before
-   Phase 3, prepare a **reviewed, unmerged qsb-app branch** that adds that commit to the accepted
-   set. Pin the replay to that branch's commit and record it. Merging that branch is part of
-   enrollment, which is a separate decision.
+   re-derives every emitted candidate, as with `consumer.json` on 18 November. The replay needs no
+   qsb-app change: it uses qsb-app's descriptor schema, `checkedOutput` and `HitChecker`, not the
+   enrolled release registry, and those bind outputs only to the descriptor's `kernelCommit`. The
+   held descriptor names `e62f9fb…` as both `solverCommit` and `kernelCommit`. `PICK2_KERNELS`
+   governs only which vaults a served release may search, an enrollment decision. The reviewed,
+   unmerged qsb-app branch [starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175) shows this with a test; pin the replay to a recorded qsb-app
+   commit (that branch's or `main`'s).
 3. Write a record in `docs/pqb/` with:
    - what ran;
    - which checks passed or failed, and which were not executed;
@@ -222,7 +223,7 @@ The operator's step-by-step commands, receipts, abort branches and the gaps stil
 
 - All 14 gate cases are exact before each unit, and the three full units complete with no
   failure, lost batch or deadline miss.
-- qsb-app, at the pinned replay branch, replays every output and verifies every emitted candidate.
+- qsb-app, at the pinned commit, replays every output and verifies every emitted candidate.
 - The architecture guard refuses on a mismatched GPU (tested in CI on emulation, and on the pod
   by running the sm86-only check against sm_89 where feasible).
 - The complete receipts are retained and hash-verified, and cleanup is independently confirmed.
@@ -247,9 +248,10 @@ latency or cost on any transport.
 - Correctness or speed on any other GPU, or on another 4090 host. Hosts of the same card differed
   by 5–8% on 2 December.
 - A deployable release. Publication (`pqb-*-sm89-*` tag, signed archive, descriptor) and qsb-app
-  enrollment are separate steps, and both need the transport decision above. qsb-app
-  also needs a consumer change: v1 vaults accept only the kernel commits in `PICK2_KERNELS`, and
-  the descriptor would need a new `target` and a `kernelCommit` decision.
+  enrollment are separate steps, and both need the transport decision above. Serving v1 vaults
+  would need `PICK2_KERNELS` in qsb-app to include the new kernel commit, and qsb-solver's release
+  binding would need a new `target` (`aws-sm89` today, from `cudaArchitecture`); qsb-app's
+  descriptor schema has no `target` field.
 - Anything about on-chain fees.
 
 ## Authorizations
@@ -258,7 +260,7 @@ Each is a separate go-ahead:
 
 1. Merge the Phase 0 code PR.
 2. Push the validation-only sm89 image to GHCR.
-3. Open the qsb-app replay branch (review only, not merged or deployed).
+3. Open the qsb-app replay branch (review only, not merged or deployed): done, [starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175).
 4. RunPod spend: one RTX 4090, Secure Cloud, $5 cap, 90-minute deadline.
 5. Any publication, release tag or qsb-app enrollment, after review of the evidence.
 

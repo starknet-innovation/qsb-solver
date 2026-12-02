@@ -48,7 +48,7 @@ Each authorization is a separate go-ahead (plan, [Authorizations](sm89-rtx4090-r
 | §2 staging (commits A/B, push of a non-merged branch, tags) | The repository's normal review: the user's explicit go-ahead to push that branch and tags | Push output; `git ls-remote origin refs/tags/evidence/pqb-sm89-*` |
 | §3 local rehearsal | None (local, public data only) | Rehearsal outputs retained |
 | §4–§7 launch, in-pod run, collection, deletion | **Authorization 4**: RunPod spend, one RTX 4090, Secure Cloud, **$5 cap, 90-minute deadline** | Written go-ahead in the session, quoted in the Phase 4 record |
-| §8 consumer replay | **Authorization 3** (qsb-app replay branch, review only, not merged) | qsb-app branch and commit recorded |
+| §8 consumer replay | Authorization 3, done: [starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175) (review only, not merged); the replay needs no qsb-app change | qsb-app commit recorded |
 | Anything after (tag, descriptor, enrollment) | Authorization 5 | Out of scope here |
 
 Already done: authorization 1 (Phase 0 merged, #23/#24) and authorization 2 (validation push,
@@ -61,7 +61,7 @@ Checklist before §4 (all must hold; record each):
 - [ ] `python3 -m unittest tests.test_runpod_pqb_qualify tests.test_runpod_pqb_controller -v`
       passes at `A`.
 - [ ] §3 rehearsal passed and its outputs are retained.
-- [ ] qsb-app replay branch exists (authorization 3), so Phase 4 replay is not blocked.
+- [x] qsb-app replay branch exists (authorization 3, [starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175)); it shows the replay needs no app change.
 - [ ] `RUNPOD_API_KEY` is set **only** in the local controller shell. It never enters the pod,
       an `exec-pod` `env`, the ledger, the repository or a log (CONTROLLER.md, "Ledger and secrets").
 - [ ] The machine is on mains power, will stay awake (`caffeinate -i`), and the operator stays
@@ -419,12 +419,14 @@ Local, no cloud. On the reassembled `$CAP/result`:
 | Reverify | `reverify.json` | `workerUnchanged` and `baselineUnchanged` true |
 | Cleanup | §7 receipts | `reconcile` exit 0, `get-pod` 404 |
 
-Consumer replay: qsb-app's CPU verifier replays all three unit outputs and re-derives every
-emitted candidate, as `consumer.json` did on 18 November. qsb-app needs no change for this:
-`checkedOutput` binds outputs to the descriptor's `kernelCommit` (draft PR
-starknet-innovation/qsb-app#175 tests it). Run it with `scripts/check_pqb_runpod.py`, the RunPod
-variant of `check_pqb_final.py`, on a clean qsb-app checkout pinned to a recorded commit, with the
-receipts outside both checkouts:
+Consumer replay: qsb-app's CPU verifier, at a recorded qsb-app commit, replays all three unit
+outputs and re-derives every emitted candidate, as `consumer.json` did on 18 November, with a held
+descriptor naming `e62f9fb…` as both `solverCommit` and `kernelCommit`. No qsb-app change is needed:
+the replay modules bind outputs only to `kernelCommit`, and `PICK2_KERNELS` only governs serving
+([starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175)).
+
+Run it with `scripts/check_pqb_runpod.py`, the RunPod variant of `check_pqb_final.py`, on a clean
+qsb-app checkout, with the receipts outside both checkouts:
 
 ```sh
 python3 scripts/check_pqb_runpod.py proposal --commit e62f9fb9b813031e5fac78ae82195e234cc3ba90 \
@@ -514,8 +516,9 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
    `binding.json` binds the installed files.
 8. **Start-time window.** With a 90-minute deadline the runner must start within about 15.5 minutes
    of reservation (§0). Image pull time on RunPod for this image is unmeasured.
-9. **Consumer replay command.** No command in this repository runs the qsb-app replay; it depends
-   on the authorization-3 branch.
+9. **Consumer replay command.** No command in this repository yet runs the qsb-app replay on
+   RunPod output. `scripts/check_pqb_final.py` expects the AWS archive layout, an A10G and an
+   AWS-shaped proposal; a RunPod variant is needed. qsb-app itself needs no change.
 
 ## Plan statements that differ from the tools
 
