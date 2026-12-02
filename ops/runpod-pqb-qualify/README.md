@@ -149,11 +149,12 @@ Nothing below authorizes the launch, the spend or the export; see the first para
    ```
    Record A, B, P and F, the `sha256` of `tools/fetch_inputs.py` in the plan:
    `python3 -c 'import json,sys;print([f["sha256"] for f in json.load(open(sys.argv[1]))["files"] if f["path"]=="tools/fetch_inputs.py"][0])' RUN/fetch-plan.json`
-3. **Pod, bootstrap** (one `exec-pod` call). Download `fetch_inputs.py` at A and assert F before
-   saving it:
+3. **Pod, bootstrap** (one `exec-pod` call). Download `fetch_inputs.py` at A and check F before
+   saving it. The check is an explicit comparison that exits non-zero, not an `assert`, so `-O` or
+   `PYTHONOPTIMIZE` cannot remove it, and `-I` ignores the environment and user site:
 
 ```
-python3 -c 'import hashlib,sys,urllib.request as u;c,h,o=sys.argv[1:4];b=u.urlopen("https://raw.githubusercontent.com/starknet-innovation/qsb-solver/%s/ops/runpod-pqb-qualify/fetch_inputs.py"%c,timeout=60).read();assert hashlib.sha256(b).hexdigest()==h,"fetch_inputs.py hash mismatch";f=open(o,"xb");f.write(b);f.close()' A F /root/fetch_inputs.py
+python3 -I -c 'import hashlib,sys,urllib.request as u;c,h,o=sys.argv[1:4];b=u.urlopen("https://raw.githubusercontent.com/starknet-innovation/qsb-solver/%s/ops/runpod-pqb-qualify/fetch_inputs.py"%c,timeout=60).read();d=hashlib.sha256(b).hexdigest();(d==h) or sys.exit("fetch_inputs.py hash mismatch: "+d);f=open(o,"xb");f.write(b);f.close()' A F /root/fetch_inputs.py
 ```
 4. **Pod, fetch** (one call). Exits non-zero, without creating `/root/qsb`, on any HTTP error or
    mismatch:

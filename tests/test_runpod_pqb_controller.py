@@ -287,8 +287,42 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l1'), 0)
         self.assertEqual(self.entry()['state'], 'absent')
         self.assertFalse(any(m == 'DELETE' for m, _ in self.api.calls))
-        # An absent entry releases its reservation.
+        self.assertEqual(self.entry()['cleanup']['lastAttempt']['gets'], [])
+        self.assertIn('complete listing only', self.out.getvalue())   # no GET 404 is claimed
+        self.assertNotIn('GET 404', self.out.getvalue())
+        # Before the deadline an early 'absent' keeps its reservation: a create may still appear.
+        self.assertEqual(self.reserve('l2', 'n2', minutes=330), 2)
+        # Rechecked after the deadline, it is final and releases the reservation.
+        self.clock.now = T0 + 91 * 60
+        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l1'), 0)
+        self.assertTrue(ctl.settled(self.entry()))
+        self.clock.now = T0
         self.assertEqual(self.reserve('l2', 'n2', minutes=330), 0)
+
+    def test_pod_that_appears_after_an_early_absent_is_still_deleted(self):
+        self.assertEqual(self.reserve('l1', 'qsb-pqb-l1'), 0)
+        self.assertEqual(self.run_cli('unknown', '--launch-id', 'l1'), 0)
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertEqual(self.entry()['state'], 'absent')
+        # The uncertain create lands later, and nobody attaches it.
+        self.api.pods['late1'] = {'id': 'late1', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertEqual(self.entry()['state'], 'deleted')
+        self.assertNotIn('late1', self.api.pods)
+        # The watcher does not exit on an early absent either: it rechecks at the deadline.
+        self.assertEqual(self.reserve('l2', 'qsb-pqb-l2'), 0)
+        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l2'), 0)
+        self.api.pods['late2'] = {'id': 'late2', 'name': 'qsb-pqb-l2', 'status': 'RUNNING'}
+        self.assertEqual(self.run_cli('watch', '--launch-id', 'l2'), 0)
+        self.assertEqual(self.entry('l2')['state'], 'deleted')
+        self.assertNotIn('late2', self.api.pods)
+
+    def test_cleanup_records_the_controller_that_ran_it(self):
+        self.launch()
+        self.assertEqual(self.run_cli('delete', '--launch-id', 'l1'), 0)
+        cleanup = self.entry()['cleanup']
+        self.assertEqual(cleanup['controllerSha256'], ctl.controller_sha256())
+        self.assertTrue(cleanup['controllerMatchesReserve'])
 
     def test_reconcile_unresolved_exits_non_zero(self):
         self.launch()

@@ -42,6 +42,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 OPEN_STATES = {'reserved', 'launched', 'unknown', 'cleanup-unverified'}
 RESOLVED_STATES = {'deleted', 'absent'}
+
+
+def settled(entry):
+    """Final: deleted, or found absent by a check made at or after the deadline. An earlier
+    'absent' only means no pod was visible yet; an uncertain create can still appear, so the entry
+    stays recheckable (and budgeted) until then."""
+    if entry['state'] == 'deleted':
+        return True
+    return (entry['state'] == 'absent' and bool(entry.get('cleanup'))
+            and entry['cleanup'].get('verifiedAt') is not None
+            and entry['cleanup']['verifiedAt'] >= entry['deadline'])
 LAUNCH_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 POD_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 POD_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -298,7 +309,7 @@ def exposure_usd(entry, now):
     """Budget an entry still holds: its reservation while open (growing past the deadline), an
     upper-bound estimate from reservation to verified deletion once deleted, nothing if absent."""
     hourly = entry['hourlyUsd']
-    if entry['state'] == 'absent':
+    if entry['state'] == 'absent' and settled(entry):
         return 0.0
     if entry['state'] == 'deleted':
         end = entry['cleanup']['verifiedAt']
@@ -422,7 +433,7 @@ class Controller:
     def resolve(self, launch_id, reason):
         """Delete every pod this entry owns (its id and exact-name matches) and verify. Returns exit code."""
         entry = self.ledger.load(launch_id)
-        if entry['state'] in RESOLVED_STATES:
+        if settled(entry):
             self.say(f'{launch_id} already {entry["state"]}')
             return 0
         known = set(entry.get('discoveredPodIds') or [])
@@ -454,8 +465,12 @@ class Controller:
                 state = 'cleanup-unverified'
             cleanup = {'reason': reason, 'startedAt': started, 'attempts': attempts, 'errors': errors,
                        'lastAttempt': record, 'verified': verified,
+                       # The controller that made these provider calls, which may differ from the
+                       # one that reserved the launch (recorded at reserve time).
+                       'controllerSha256': controller_sha256(),
+                       'controllerMatchesReserve': controller_sha256() == entry.get('controllerSha256'),
                        'verifiedAt': now if verified else None, 'verifiedAtIso': iso(now) if verified else None}
-            if entry['state'] in RESOLVED_STATES and not verified:
+            if settled(entry) and not verified:
                 event(entry, now, 'cleanup-attempt-after-resolution', cleanup=cleanup)
             else:
                 entry['state'] = state
@@ -464,8 +479,13 @@ class Controller:
             self.ledger.save(entry)
             final = entry['state']
         if final in RESOLVED_STATES:
-            what = f'pods {sorted(known)} deleted' if known else f'no pod named {entry["podName"]} exists'
-            self.say(f'{launch_id} {final}: {what}; verified by GET 404 and a complete listing at {iso(now)}')
+            if known:
+                how = f'pods {sorted(known)} deleted; verified by GET 404 and a complete listing'
+            else:
+                how = (f'no pod named {entry["podName"]} exists; verified by a complete listing only '
+                       '(no pod id to GET)')
+            pending = '' if settled(entry) else '; rechecked until the deadline, as a create may still appear'
+            self.say(f'{launch_id} {final}: {how} at {iso(now)}{pending}')
             return 0
         self.warn(f'CLEANUP UNVERIFIED for {launch_id} (pod name {entry["podName"]}, ids {sorted(known)}). '
                   'It may still be billing. Delete it in the RunPod console now, then run reconcile.')
@@ -473,7 +493,7 @@ class Controller:
 
     def delete(self, launch_id):
         entry = self.ledger.load(launch_id)
-        if entry['state'] not in OPEN_STATES:
+        if settled(entry):
             self.say(f'{launch_id} already {entry["state"]}')
             return 0
         return self.resolve(launch_id, 'operator-delete')
@@ -485,7 +505,7 @@ class Controller:
         self.say(f'watching {launch_id}: deletion at {iso(deadline)}')
         while True:
             entry = self.ledger.load(launch_id)
-            if entry['state'] in RESOLVED_STATES:
+            if entry['state'] == 'deleted':
                 self.say(f'{launch_id} already {entry["state"]}; watcher exiting')
                 return 0
             now = self.clock()
@@ -498,7 +518,7 @@ class Controller:
         entries = [self.ledger.load(launch_id)] if launch_id else self.ledger.entries()
         code = 0
         for entry in entries:
-            if entry['state'] in RESOLVED_STATES:
+            if settled(entry):
                 continue
             code |= self.resolve(entry['launchId'], 'reconcile')
         now = self.clock()

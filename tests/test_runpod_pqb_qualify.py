@@ -609,10 +609,11 @@ class FetchTest(unittest.TestCase):
 
     def test_bootstrap_one_liner_in_the_readme_checks_the_hash(self):
         readme = (OPS / 'README.md').read_text()
-        line = next(ln for ln in readme.splitlines() if ln.startswith('python3 -c '))
+        line = next(ln for ln in readme.splitlines() if ln.startswith('python3 -I -c '))
+        self.assertNotIn('assert', line)                           # survives -O / PYTHONOPTIMIZE
         self.assertIn('raw.githubusercontent.com/starknet-innovation/qsb-solver/', line)
         self.assertIn('ops/runpod-pqb-qualify/fetch_inputs.py', line)
-        code = line[len("python3 -c '"):line.rindex("'")]
+        code = line[len("python3 -I -c '"):line.rindex("'")]
         good = (OPS / 'fetch_inputs.py').read_bytes()
         requested = []
 
@@ -635,7 +636,7 @@ class FetchTest(unittest.TestCase):
             finally:
                 urllib.request.urlopen, sys.argv = saved, saved_argv
         target = self.root / 'fetch_inputs.py'
-        with self.assertRaisesRegex(AssertionError, 'hash mismatch'):
+        with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
             run(good + b'#', sha256(OPS / 'fetch_inputs.py'), target)
         self.assertFalse(target.exists())
         run(good, sha256(OPS / 'fetch_inputs.py'), target)

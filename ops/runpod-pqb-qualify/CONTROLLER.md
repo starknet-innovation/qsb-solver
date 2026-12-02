@@ -20,7 +20,7 @@ comment at the top of `controller.py`.
   everything the ledger already holds exceeds it. Open entries (`reserved`, `launched`, `unknown`,
   `cleanup-unverified`) hold their full reservation, growing at the hourly price past the
   deadline; `deleted` entries hold `hourly × (verified deletion − reservation)`; `absent` entries
-  hold nothing. These are estimates, not provider billing. Every entry in one ledger must use the
+  hold nothing once settled (see below), and their full reservation until then. These are estimates, not provider billing. Every entry in one ledger must use the
   same cap; start a new ledger for a new campaign.
 - `RUNPOD_API_KEY` is read from the environment at request time. It is never written to the
   ledger, printed or put in argv; error text and response bodies are scrubbed, and recorded pod
@@ -76,7 +76,7 @@ must return 404 for each and a second complete listing must contain neither the 
 Network errors, timeouts, 429 and 5xx are retried with backoff (5, 10, 20, 40, then 60 s;
 `--max-attempts`, default 10, about 6 minutes in all); 401/403/409 or a malformed listing stops
 at once. The outcome is `deleted` (verified, with the last attempt's raw status codes and
-redacted bodies), `absent` (no pod by id or name existed, verified the same way) or
+redacted bodies), `absent` (no pod by id or name existed, verified by a complete listing; there is no id to GET) or
 `cleanup-unverified`, which prints `CLEANUP UNVERIFIED` and exits 1.
 
 Exit codes: 0 resolved or recorded; 1 cleanup unverified or entries unresolved; 2 refused (nothing
@@ -96,8 +96,13 @@ State this plainly in every receipt: the controller is a process on the operator
 - **Unverified cleanup is not cleanup.** After `CLEANUP UNVERIFIED`, delete the pod in the RunPod
   console or MCP and run `reconcile` until it exits 0.
 - **Uncertain creates.** A pod created under a different name than the one reserved cannot be
-  found. `absent` means no pod by that id or name existed at reconcile time; a create that is
-  still in flight could appear later, so reconcile again after any late `attach`.
+  found. `absent` means no pod by that id or name existed at that check. An `absent` found before
+  the deadline is not final: a create still in flight can appear later, so `reconcile`, `delete`
+  and `watch` recheck it, and it keeps its reservation. It settles only when a check at or after
+  the deadline still finds nothing.
+- **Controller identity.** Each cleanup records the SHA-256 of the controller that made the
+  provider calls and whether it matches the one recorded at `reserve`. A mismatch is recorded,
+  not refused: cleanup always runs.
 - **Concurrent reconcile during a create.** `reconcile` on a just-reserved entry deletes a pod
   that is being created under that name. Run it before a new create or after `attach`.
 - **Billing.** Exposure figures are estimates from the recorded hourly price; check the balance
