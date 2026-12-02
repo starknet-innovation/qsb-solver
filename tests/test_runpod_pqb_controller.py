@@ -15,6 +15,7 @@ spec.loader.exec_module(ctl)
 KEY = 'rpa_TESTKEY_0123456789abcdef'
 BASE = 'https://fake.invalid/v2'
 T0 = 1_800_000_000
+IMAGE = 'ghcr.io/example/qsb-solver@sha256:' + '7e' * 32
 
 
 class FakeRunPod:
@@ -128,11 +129,12 @@ class ControllerTest(unittest.TestCase):
 
     def reserve(self, launch_id='l1', name='qsb-pqb-l1', minutes=90, budget='5', hourly='0.89'):
         return self.run_cli('reserve', '--launch-id', launch_id, '--pod-name', name,
-                            '--deadline', str(T0 + minutes * 60), '--budget-usd', budget, '--hourly-usd', hourly)
+                            '--deadline', str(T0 + minutes * 60), '--budget-usd', budget, '--hourly-usd', hourly,
+                            '--image-ref', IMAGE)
 
     def launch(self, launch_id='l1', name='qsb-pqb-l1', pod_id='pod1', **kw):
         self.assertEqual(self.reserve(launch_id, name, **kw), 0)
-        self.api.pods[pod_id] = {'id': pod_id, 'name': name, 'status': 'RUNNING'}
+        self.api.pods[pod_id] = {'id': pod_id, 'name': name, 'status': 'RUNNING', 'image': IMAGE}
         self.assertEqual(self.run_cli('attach', '--launch-id', launch_id, '--pod-id', pod_id), 0)
 
     # -- reserve
@@ -164,7 +166,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_past_deadline_refused(self):
         self.assertEqual(self.run_cli('reserve', '--launch-id', 'l1', '--pod-name', 'n', '--deadline', str(T0),
-                                      '--budget-usd', '5', '--hourly-usd', '1'), 2)
+                                      '--budget-usd', '5', '--hourly-usd', '1', '--image-ref', IMAGE), 2)
         self.assertIn('not in the future', self.err.getvalue())
 
     def test_duplicate_launch_id_refused(self):
@@ -180,7 +182,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_ledger_inside_repository_refused(self):
         code = ctl.main(['reserve', '--ledger', str(ROOT / 'ops/runpod-pqb-qualify/ledger'), '--launch-id', 'x',
-                         '--pod-name', 'n', '--deadline', str(T0 + 60), '--budget-usd', '5', '--hourly-usd', '1'],
+                         '--pod-name', 'n', '--deadline', str(T0 + 60), '--budget-usd', '5', '--hourly-usd', '1', '--image-ref', IMAGE],
                         http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
                         out=self.out, err=self.err)
         self.assertEqual(code, 2)
@@ -385,7 +387,7 @@ class ControllerTest(unittest.TestCase):
         self.api.script[('GET', 'list')] = [403]
         self.assertEqual(self.run_cli('delete', '--launch-id', 'l2'), 1)
         self.assertEqual(self.run_cli('reserve', '--launch-id', 'bad id!', '--pod-name', 'n', '--deadline',
-                                      str(T0 + 60), '--budget-usd', '5', '--hourly-usd', '1'), 2)
+                                      str(T0 + 60), '--budget-usd', '5', '--hourly-usd', '1', '--image-ref', IMAGE), 2)
         text = ''.join(p.read_text() for p in self.ledger.iterdir() if p.is_file())
         self.assertNotIn(KEY, text)
         self.assertNotIn(KEY, self.out.getvalue() + self.err.getvalue())
@@ -431,7 +433,7 @@ class ControllerTest(unittest.TestCase):
 
         def late_create():
             # The create lands late; attach records it while cleanup is listing.
-            self.api.pods['podZ'] = {'id': 'podZ', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
+            self.api.pods['podZ'] = {'id': 'podZ', 'name': 'qsb-pqb-l1', 'status': 'RUNNING', 'image': IMAGE}
             ctl.main(['attach', '--ledger', str(self.ledger), '--launch-id', 'l1', '--pod-id', 'podZ'],
                      http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
                      sleep=self.clock.sleep, out=io.StringIO(), err=io.StringIO())
@@ -639,6 +641,38 @@ class ControllerTest(unittest.TestCase):
         self.assertIn('queued:q1', self.err.getvalue())
         self.assertFalse((self.ledger / 'l1.json').exists())
 
+
+    # -- Phase 2: image binding
+
+    def test_reserve_requires_an_image_by_digest(self):
+        for ref in ('ghcr.io/example/qsb-solver:latest', 'ghcr.io/x@sha256:' + 'AB' * 32, ''):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.run_cli('reserve', '--launch-id', 'l1', '--pod-name', 'n',
+                                              '--deadline', str(T0 + 3600), '--budget-usd', '5',
+                                              '--hourly-usd', '1', '--image-ref', ref), 2)
+        self.assertFalse((self.ledger / 'l1.json').exists())
+
+    def test_attach_records_the_pod_image_and_flags_a_mismatch(self):
+        self.launch()
+        self.assertEqual(self.entry()['imageRef'], IMAGE)
+        self.assertEqual(self.entry()['podImage'], IMAGE)
+        self.assertTrue(self.entry()['podImageMatchesReserve'])
+        for launch_id, image in (('l2', 'ghcr.io/example/qsb-solver@sha256:' + '00' * 32), ('l3', None)):
+            with self.subTest(image=image):
+                name = 'qsb-pqb-' + launch_id
+                self.assertEqual(self.reserve(launch_id, name, budget='5', hourly='0.1'), 0)
+                pod = {'id': 'p' + launch_id, 'name': name, 'status': 'RUNNING'}
+                if image:
+                    pod['image'] = image
+                self.api.pods['p' + launch_id] = pod
+                self.assertEqual(self.run_cli('attach', '--launch-id', launch_id, '--pod-id', 'p' + launch_id), 1)
+                self.assertIn('IMAGE MISMATCH', self.err.getvalue())
+                entry = self.entry(launch_id)
+                # Attached anyway, so cleanup deletes it.
+                self.assertEqual((entry['podId'], entry['state']), ('p' + launch_id, 'launched'))
+                self.assertFalse(entry['podImageMatchesReserve'])
+                self.assertEqual(self.run_cli('delete', '--launch-id', launch_id), 0)
+                self.assertNotIn('p' + launch_id, self.api.pods)
 
 if __name__ == '__main__':
     unittest.main()

@@ -64,7 +64,8 @@ export RUNPOD_API_KEY=...   # first: every command below uses it; this shell onl
 
 # 1. Before the create call. Price from a fresh get-gpu-type read.
 python3 $C reserve --ledger $L --launch-id $ID --pod-name qsb-pqb-$ID \
-    --deadline $DEADLINE --budget-usd 5 --hourly-usd 0.89
+    --deadline $DEADLINE --budget-usd 5 --hourly-usd 0.89 \
+    --image-ref ghcr.io/starknet-innovation/qsb-solver@sha256:<64 hex>
 
 # 2. Create the pod (RunPod MCP create-pod), named exactly qsb-pqb-$ID, image by digest.
 #    - Returned a pod id:      python3 $C attach  --ledger $L --launch-id $ID --pod-id POD_ID
@@ -89,8 +90,8 @@ its exact recorded name, so it still deletes a pod whose `attach` never happened
 
 | Command | Effect |
 |---|---|
-| `reserve` | Needs `RUNPOD_API_KEY`. Reads the account (`GET /v2/account`) and lists pods (read-only); refuses a pod name that already exists, a past deadline, an over-cap reservation, a reused launch id or pod name. Records the account id and key fingerprint. State `reserved`. |
-| `attach` | Needs the reservation's key. Reads the pod (`GET /v2/pods/{id}`) and refuses unless it exists in the same account with exactly the reserved name, so a mistyped id is never a deletion target. Records the pod id once (`launched`). Refuses a second attach. Allowed from `reserved`, `unknown` or `absent`. |
+| `reserve` | Needs `RUNPOD_API_KEY`. Reads the account (`GET /v2/account`) and lists pods (read-only); refuses an image reference not by digest (`REGISTRY/NAME@sha256:HEX`, recorded as `imageRef`), a pod name that already exists, a past deadline, an over-cap reservation, a reused launch id or pod name. Records the account id and key fingerprint. State `reserved`. |
+| `attach` | Needs the reservation's key. Reads the pod (`GET /v2/pods/{id}`) and refuses unless it exists in the same account with exactly the reserved name, so a mistyped id is never a deletion target. Records the pod id once (`launched`) and the pod's `image` as RunPod reports it; if that is not exactly the reserved `--image-ref`, it still attaches (so cleanup deletes the pod) but prints `IMAGE MISMATCH` and exits 1: delete it and run nothing in it. Refuses a second attach. Allowed from `reserved`, `unknown` or `absent`. |
 | `unknown` | `reserved` → `unknown`; still counted against the cap until reconciled. |
 | `watch` | Polls the ledger every 30 s until the deadline, then cleans up. Exits 0 early if the entry is already resolved. `--now EPOCH` is for testing only and can only bring the action earlier. Refuses to start without `RUNPOD_API_KEY`. |
 | `delete` | Cleans up now. |

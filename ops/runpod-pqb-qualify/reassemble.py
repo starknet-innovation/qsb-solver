@@ -3,7 +3,8 @@
     python3 reassemble.py --out DIR [--archive-sha256 HEX] CAPTURE [CAPTURE ...]
 
 Each CAPTURE is a text file holding one or more captured chunk outputs, in any order, with any
-surrounding text. Every chunk must be present exactly once (an identical repeat is tolerated),
+surrounding text, or the exec-pod JSON result (also as saved by Claude Code in a {"text": ...}
+tool-results file), whose JSON strings are decoded and searched. Every chunk must be present exactly once (an identical repeat is tolerated),
 each chunk must match its own SHA-256, and the joined archive must match the archive SHA-256 that
 every header names and, if given, --archive-sha256 (captured separately from OUTDIR.tar.gz.sha256).
 The archive is kept as DIR.tar.gz, then extracted into DIR (which must not exist) by hand:
@@ -31,10 +32,35 @@ class ReassemblyError(Exception):
     pass
 
 
+def candidates(text, depth=0):
+    """The text itself and, if it is JSON, every string inside it, recursively (bounded depth).
+
+    The exec-pod tool returns {"stdout": "...", ...} with the chunk JSON-escaped, and Claude Code
+    saves a result over 50,000 characters as {"text": "<that JSON>"}. Either file is accepted as
+    captured; the decoded strings go through the same hash checks as plain text.
+    """
+    yield text
+    if depth >= 4:
+        return
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield from candidates(item, depth + 1)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
 def parse(texts):
     """{index: (header, bytes)} from all captured texts, every chunk hash checked."""
     chunks = {}
-    for text in texts:
+    for text in (c for t in texts for c in candidates(t)):
         for match in BLOCK.finditer(text):
             try:
                 header, footer = json.loads(match.group(1)), json.loads(match.group(3))

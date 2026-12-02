@@ -145,6 +145,9 @@ hardware is allocated.
 
 ## Phase 3: native run on one RTX 4090
 
+The operator's step-by-step commands, receipts, abort branches and the gaps still open are in the
+[Phase 3 run book](sm89-phase3-runbook.md).
+
 - **Hardware:** one RTX 4090, Secure Cloud, `gpu.minCudaVersion` `12.8` (the image is CUDA
   12.8.1, so it needs driver 570 or newer). Read price and stock fresh with `get-gpu-type`
   just before launch; on 2 December it was $0.89/h.
@@ -185,7 +188,10 @@ hardware is allocated.
   5. Write `SHA256SUMS`, collect and verify locally, then delete the pod.
 - **Time and cost:** on A10G each full unit took about 500 s. The 4090 should be faster, but
   budget for A10G time: 14 cases plus 3 units plus 18 comparison samples is under 1 hour.
-  - Hard deadline: 90 minutes from creation.
+  - Hard deadline: 90 minutes from creation (fixed at `reserve`, just before the create call).
+    The runner refuses to start with less than 3,860 s (its environment checks, the gate, the units
+    and the comparison) plus its 600 s collection margin left, so reserve, create, image pull and
+    fetch must finish within about 15.5 minutes.
   - Proposed cap: **$5**, about 5.6 h at $0.89/h. That covers one failed launch and setup
     overhead.
   - Track the balance before and after; it is not an invoice.
@@ -231,7 +237,7 @@ latency or cost on any transport.
 |---|---|---|
 | `--network none` during compute | Pod has network | Network is used only for the hash-checked input fetch; record it; no credentials in the pod |
 | Read-only root, dropped capabilities | Writable container root | Hash-verify the binary and inputs immediately before and after the run |
-| Image pulled from an OCI archive copied to the host | Image pulled from GHCR by digest | Digest recorded and verified in the pod |
+| Image pulled from an OCI archive copied to the host | Image pulled from GHCR by digest | The controller fails `attach` unless the pod's reported image is the reserved digest reference; the runner fails unless `--image-ref` is the gate `oci-identity.json` digest; `binding.json` hashes the installed files. The pulled bytes are not observable from inside the pod |
 | Results via the committed AWS controller | Chunked `exec-pod` transfer | Rehearsed and SHA-256 verified |
 | AWS controller terminates the instance at the deadline | Local deadline controller deletes the pod | Ledger before launch; verified deletion; `reconcile` before other work |
 | Host is a dedicated EC2 instance | Shared provider host | Record GPU UUID, clocks and power limit; report host identity |

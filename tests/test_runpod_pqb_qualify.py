@@ -48,7 +48,10 @@ IMAGE = 'ghcr.io/example/qsb-solver@sha256:' + 'cd' * 32
 
 NVIDIA_SMI = r'''
 import os,sys
-if sys.argv[1]=='-q':
+row=os.environ.get('FAKE_GPU_ROW','NVIDIA GeForce RTX 4090, GPU-0000, 570.86.15, 8.9, 3120 MHz, 450.00 W')
+if sys.argv[1]=='--query-gpu=compute_cap':          # the worker's own architecture guard
+    print(os.environ.get('FAKE_GUARD_CAP', row.split(',')[3].strip()))
+elif sys.argv[1]=='-q':
     print('==============NVSMI LOG==============\nProduct Name : NVIDIA GeForce RTX 4090\nVBIOS Version : 95.02.3C.00.01')
 else:
     print('name, uuid, driver_version, compute_cap, clocks.max.sm [MHz], power.limit [W]')
@@ -233,6 +236,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(steps['comparison']['details']['samples'], 18)
         env = steps['environment']['details']
         self.assertEqual((env['gpu']['compute_cap'], env['imageDigestMatchesGateIdentity']), ('8.9', True))
+        self.assertEqual(env['workerArchitectureGuard'], '89')
+        self.assertFalse((self.fx.worker / '__pycache__').exists())   # the guard writes no bytecode
         self.assertIn('VBIOS', (self.out / 'environment/nvidia-smi-q.txt').read_text())
         for name in ('gate', 'units', 'comparison'):
             self.assertTrue((self.out / 'logs' / (name + '.invocation.json')).is_file())
@@ -365,6 +370,34 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('not the expected RTX 4090, sm_89', steps['environment']['error'])
         self.assertIn('A10G', (self.out / 'environment/gpu.csv').read_text())   # GPU identity retained
+
+    def test_the_start_check_reserves_the_environment_steps_own_time(self):
+        # After the environment step uses its worst case, the gate's own check must still pass.
+        gate_needs = pod.GATE_OUTER_SECONDS + pod.UNITS_MIN_REMAINING + pod.COMPARE_MIN_REMAINING
+        self.assertEqual(pod.START_MIN_REMAINING - pod.ENVIRONMENT_MAX_SECONDS, gate_needs)
+        self.assertGreaterEqual(pod.ENVIRONMENT_MAX_SECONDS,
+                                2 * pod.NVIDIA_SMI_SECONDS + pod.ARCHITECTURE_GUARD_SECONDS)
+
+    def test_the_worker_architecture_guard_must_agree(self):
+        # nvidia-smi's identity row says 8.9, but the worker's own guard query sees an 8.6 device.
+        os.environ['FAKE_GUARD_CAP'] = '8.6'
+        try:
+            status = self.fx.runner(self.out).run()
+        finally:
+            del os.environ['FAKE_GUARD_CAP']
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertIn('worker architecture guard refused', steps['environment']['error'])
+        self.assertIn('binary is sm_89', steps['environment']['error'])
+        self.assertIn('gate', result['notRun'])
+
+    def test_an_image_ref_that_is_not_the_gate_identity_is_refused(self):
+        other = IMAGE.split('@')[0] + '@sha256:' + 'ee' * 32
+        status = self.fx.runner(self.out, image_ref=other).run()
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertIn('differs from the gate oci-identity.json', steps['environment']['error'])
+        self.assertFalse((self.out / 'logs/architecture-guard.invocation.json').exists())
 
     def test_the_comparison_script_must_take_the_baseline_and_architecture_explicitly(self):
         # The committed compare_ranked.py takes both from the caller, so it passes the preflight.
@@ -791,6 +824,71 @@ class ExportTest(unittest.TestCase):
             json.dumps(header), base64.b64encode(data).decode(), json.dumps(dict(index=0, chunkSha256=digest)))
         with self.assertRaisesRegex(reassembly.ReassemblyError, 'differ from SHA256SUMS'):
             reassembly.reassemble([text], self.root / 'local')
+
+
+class ExecPodCaptureTest(unittest.TestCase):
+    """Captures as the exec-pod MCP tool returns them, and as Claude Code saves large results."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.out = self.root / 'result'
+        (self.out / 'units/round0').mkdir(parents=True)
+        (self.out / 'units/round0/native.json.gz').write_bytes(os.urandom(120_000))
+        (self.out / 'result.json').write_text('{"status": "passed"}\n')
+        (self.out / 'exit-code.txt').write_text('0\n')
+        (self.out / 'SHA256SUMS').write_text(''.join(
+            '%s  %s\n' % (sha256(p), p.relative_to(self.out).as_posix())
+            for p in sorted(self.out.rglob('*')) if p.is_file()))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def stdouts(self, chunk_bytes):
+        first = export.chunk(self.out, 0, chunk_bytes)
+        total = json.loads(first.splitlines()[0].split(' ', 1)[1])['total']
+        return [first] + [export.chunk(self.out, i, chunk_bytes) for i in range(1, total)]
+
+    def test_exec_pod_json_and_saved_tool_result_reassemble(self):
+        stdouts = self.stdouts(48 * 1024)
+        sha = (self.root / 'result.tar.gz.sha256').read_text().split()[0]
+        for form in ('exec-pod', 'saved'):
+            with self.subTest(form):
+                paths = []
+                for i, stdout in enumerate(stdouts):
+                    text = json.dumps(dict(durationMs=50, exitCode=0, stderr='', stdout=stdout, timedOut=False,
+                                           truncated=False), indent=2)
+                    if form == 'saved':
+                        text = json.dumps({'text': text}, indent=2)
+                    self.assertNotIn('\nQSB-CHUNK-END', text)        # escaped: invisible to a plain scan
+                    paths.append(self.root / ('%s-%d.txt' % (form, i)))
+                    paths[-1].write_text(text)
+                with redirect_stdout(io.StringIO()) as printed:
+                    status = reassembly.main(['--out', str(self.root / form), '--archive-sha256', sha]
+                                             + [str(p) for p in paths])
+                self.assertEqual(status, 0)
+                self.assertEqual(json.loads(printed.getvalue())['files'], 3)
+                self.assertEqual((self.root / form / 'units/round0/native.json.gz').read_bytes(),
+                                 (self.out / 'units/round0/native.json.gz').read_bytes())
+        # The decoded form still fails closed: a missing chunk and a corrupted one are refused.
+        wrapped = [json.dumps(dict(stdout=s)) for s in stdouts]
+        with self.assertRaisesRegex(reassembly.ReassemblyError, r'missing chunks \[1\]'):
+            reassembly.reassemble(wrapped[:1] + wrapped[2:], self.root / 'missing', sha)
+        lines = stdouts[1].split('\n')
+        lines[1] = ('B' if lines[1][0] != 'B' else 'C') + lines[1][1:]
+        with self.assertRaisesRegex(reassembly.ReassemblyError, 'does not match its SHA-256'):
+            reassembly.reassemble(wrapped + [json.dumps(dict(stdout='\n'.join(lines)))], self.root / 'bad', sha)
+
+    def test_largest_chunk_fits_the_exec_pod_stdout_cap(self):
+        # exec-pod cuts stdout at 1 MiB; the largest allowed chunk must print less than that.
+        (self.out / 'units/round0/native.json.gz').write_bytes(os.urandom(2 * export.MAX_CHUNK_BYTES))
+        (self.out / 'SHA256SUMS').write_text(''.join(
+            '%s  %s\n' % (sha256(p), p.relative_to(self.out).as_posix())
+            for p in sorted(self.out.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
+        text = export.chunk(self.out, 0, export.MAX_CHUNK_BYTES)
+        self.assertLess(len(text.encode()), 1 << 20)
+        with self.assertRaisesRegex(export.ExportError, 'chunk size'):
+            export.chunk(self.out, 0, export.MAX_CHUNK_BYTES + 1)
 
 
 if __name__ == '__main__':
