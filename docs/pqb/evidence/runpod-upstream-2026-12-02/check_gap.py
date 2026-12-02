@@ -27,4 +27,7 @@ cases = [('round0', 0, 3, None), ('round0', comb(108, 7) - 60, 60, None), ('roun
 print('unchanged (22):', [rounds(cur, *c[:3], c[3]) for c in cases[:1] + cases[3:4]])
 res = [(c[0], c[1], rounds(g21, *c[:3], c[3])) for c in cases]
 for r in res: print('gap21', r)
-print('ALL_OK' if all(r[2][0] == 'ok' for r in res) else 'FAIL')
+all_ok = all(r[2][0] == 'ok' for r in res)
+print('ALL_OK' if all_ok else 'FAIL')
+# Added after the 2 December run, which printed ALL_OK: fail the process too.
+sys.exit(0 if all_ok else 1)

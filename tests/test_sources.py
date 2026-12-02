@@ -44,6 +44,7 @@ class SourceTests(unittest.TestCase):
         p=json.loads((ROOT/'vendor/pqb/provenance.json').read_text())
         self.assertEqual(lock['status'],'HOLD')
         self.assertEqual(lock['upstream']['commit'],p['commit'])
+        self.assertEqual(lock['upstream']['comparisonBase'],p['comparisonBase'])
         self.assertEqual(lock['upstream']['adaptedFromSha256'],p['files']['grinder/grind.cu'])
         for n,h in lock['sources'].items(): self.assertEqual(hashlib.sha256((ROOT/n).read_bytes()).hexdigest(),h,n)
         # the adaptation is a different file from upstream and says so; the headers are upstream's

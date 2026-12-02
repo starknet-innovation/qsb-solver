@@ -66,6 +66,10 @@ def check(path):
 
 
 def main():
+    if len(sys.argv) < 2:
+        print('usage: check_gap_stress.py RESULTS [RESULTS ...]  (no results given)')
+        print('FAIL')
+        sys.exit(2)
     failed = False
     for path in sys.argv[1:]:
         problems, seen, mism = check(path)
