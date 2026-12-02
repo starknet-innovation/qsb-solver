@@ -46,6 +46,8 @@ class FakeRunPod:
             override = queue.pop(0)
             if isinstance(override, Exception):
                 raise override
+            if isinstance(override, tuple):
+                return override
             if isinstance(override, int):
                 return override, json.dumps({'error': 'scripted', 'echo': KEY})
         if kind == 'list':
@@ -116,7 +118,11 @@ class ControllerTest(unittest.TestCase):
         entry = self.entry()
         self.assertEqual(entry['state'], 'reserved')
         self.assertAlmostEqual(entry['reservedUsd'], 0.89 * 1.5)
-        self.assertEqual(self.api.calls, [('GET', '/account')])      # only the account identity
+        # Only the account identity and the name check: no pod is touched.
+        self.assertEqual([c for c in self.api.calls if c[1] != '/pods'], [('GET', '/account')])
+        self.assertEqual({m for m, p in self.api.calls if p == '/pods'}, {'GET'})
+        self.assertEqual(self.entry()['keyFingerprint'], ctl.key_fingerprint(KEY))
+        self.assertNotIn(KEY, json.dumps(self.entry()))
 
     def test_reserve_over_budget_refused(self):
         self.assertEqual(self.reserve(minutes=600, budget='5', hourly='0.89'), 2)
@@ -428,6 +434,63 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(last['failedCall']['status'], 403)     # and the one that failed
         self.assertEqual(cleanup['errors'][-1]['partial'], last)
         self.assertNotIn(KEY, json.dumps(self.entry()))
+
+    # -- third Codex review: ownership, concurrency, team keys, pagination
+
+    def test_reserve_refuses_a_name_that_already_exists_at_runpod(self):
+        self.api.pods['theirs'] = {'id': 'theirs', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
+        self.assertEqual(self.reserve(), 2)
+        self.assertIn('already has pod', self.err.getvalue())
+        self.assertFalse(list(self.ledger.glob('*.json')))           # nothing reserved
+        self.assertIn('theirs', self.api.pods)
+
+    def test_cleanup_refuses_a_different_key_even_in_the_same_account(self):
+        self.launch()
+        code = ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1', '--max-attempts', '2'],
+                        http=lambda m, u, h: self.api(m, u, {**h, 'Authorization': 'Bearer ' + KEY}),
+                        base=BASE, env={ctl.API_KEY_ENV: 'team-b-key'}, clock=self.clock,
+                        sleep=self.clock.sleep, out=self.out, err=self.err)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+        self.assertIn('pod1', self.api.pods)
+        self.assertFalse(any(m == 'DELETE' for m, _ in self.api.calls))
+        self.assertNotIn('team-b-key', json.dumps(self.entry()))
+
+    def test_discovered_pods_saved_concurrently_restart_cleanup(self):
+        self.launch()
+        self.clock.now = T0 + 91 * 60
+
+        def other_cleanup_saves_a_discovery():
+            # Another cleanup on the same entry records a newly found pod without changing
+            # state or podId; this pass's listings predate it.
+            ledger = ctl.Ledger(self.ledger)
+            with ledger.lock():
+                entry = ledger.load('l1')
+                entry['discoveredPodIds'] = sorted(set(entry['discoveredPodIds']) | {'hidden'})
+                ledger.save(entry)
+            self.api.pods['hidden'] = {'id': 'hidden', 'name': 'other-name', 'status': 'RUNNING'}
+        self.api.on_list = other_cleanup_saves_a_discovery
+        self.assertEqual(self.run_cli('delete', '--launch-id', 'l1'), 0)
+        entry = self.entry()
+        self.assertIn('cleanup-restarted', [e['action'] for e in entry['events']])
+        self.assertEqual(entry['state'], 'deleted')
+        self.assertNotIn('hidden', self.api.pods)                    # the restart deleted it too
+        self.assertIn('hidden', entry['discoveredPodIds'])
+
+    def test_listing_without_pagination_is_not_complete(self):
+        self.launch()
+        for body in ({'pods': []}, {'pods': [], 'pagination': None},
+                     {'pods': [], 'pagination': {'nextCursor': None}},
+                     {'pods': [], 'pagination': {'hasNextPage': 'false'}}):
+            with self.subTest(body=body):
+                self.api.script[('GET', 'list')] = [(200, json.dumps(body))]
+                code = ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1',
+                                 '--max-attempts', '1'], http=self.api, base=BASE,
+                                env={ctl.API_KEY_ENV: KEY}, clock=self.clock, sleep=self.clock.sleep,
+                                out=self.out, err=self.err)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+                self.assertIn('pod1', self.api.pods)
 
 if __name__ == '__main__':
     unittest.main()

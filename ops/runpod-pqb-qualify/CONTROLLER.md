@@ -25,15 +25,23 @@ comment at the top of `controller.py`.
 - `RUNPOD_API_KEY` is read from the environment at request time. It is never written to the
   ledger, printed or put in argv; error text and response bodies are scrubbed, and recorded pod
   bodies have `env` values and secret-named fields replaced. Redirects are not followed.
-- **Account binding.** `reserve` records the id of the RunPod account the key belongs to
-  (`GET /v2/account`; the email is not kept). Every cleanup pass checks it again, and a key for
-  another account makes the cleanup `cleanup-unverified` without any DELETE. Another account's
-  key would see an empty listing and 404s, which must not read as a verified deletion.
+- **Account and key binding.** `reserve` records the id of the RunPod account the key belongs to
+  (`GET /v2/account`; the email is not kept) and a non-secret key fingerprint (a salted,
+  truncated SHA-256; the key itself is never stored). Every cleanup pass checks both, and any
+  other key makes the cleanup `cleanup-unverified` without a DELETE. Another account's or team's
+  key would see an empty listing and 404s, which must not read as a verified deletion; RunPod
+  names no team for a key, and `/v2/account` names the owner, so the key itself is the binding.
+  Use the same key from `reserve` to the last `reconcile`.
+- **Name ownership.** `reserve` lists the account's pods and refuses a name that already exists,
+  so name matching during cleanup can only find pods created for this launch.
+- **Strict listings.** A listing page without a `pagination` object and a Boolean `hasNextPage`
+  is malformed, never a complete last page.
 - **Receipts are kept.** Every cleanup pass is appended to `cleanupHistory`; `cleanup` is the
   latest. A failed attempt's evidence survives a later successful one.
-- **Concurrent attach.** If the entry's state or pod id changes while cleanup is calling the API
-  (an `attach` landing), the result is not committed: the change is recorded as
-  `cleanup-restarted` and cleanup runs again with the attached pod.
+- **Concurrent changes.** Every ledger save bumps the entry's `generation`. If it changes while
+  cleanup is calling the API (an `attach`, or another cleanup recording newly found pods), the
+  result is not committed: `cleanup-restarted` is recorded and cleanup runs again from the
+  current entry.
 
 ## Sequence
 

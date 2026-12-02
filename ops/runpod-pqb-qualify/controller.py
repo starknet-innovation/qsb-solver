@@ -79,6 +79,13 @@ class Hard(Exception):
     """A response retrying will not fix (401, 403, 409, malformed body)."""
 
 
+def key_fingerprint(key):
+    """A non-secret identity for the API key: a salted, truncated SHA-256. RunPod documents no
+    endpoint naming the team a key acts for, and /v2/account names the owner, so the account id
+    alone cannot tell two team keys of one owner apart. The key itself is never stored."""
+    return hashlib.sha256(b'qsb-runpod-controller-key-v1\0' + key.encode()).hexdigest()[:16]
+
+
 def _failed(kind, message, evidence):
     error = kind(message)
     error.evidence = evidence                  # the failing response, redacted like any other
@@ -194,8 +201,10 @@ class RunPodAPI:
             try:
                 document = json.loads(body)
                 page = document['pods']
-                pagination = document.get('pagination') or {}
-                if not isinstance(page, list):
+                pagination = document['pagination']
+                # RunPod always returns pagination; without it a page cannot be known to be the last.
+                if (not isinstance(page, list) or not isinstance(pagination, dict)
+                        or not isinstance(pagination.get('hasNextPage'), bool)):
                     raise TypeError
             except (ValueError, KeyError, TypeError):
                 raise Hard('GET /pods: malformed body') from None
@@ -309,6 +318,8 @@ class Ledger:
         fsync_dir(self.dir)
 
     def save(self, entry):
+        # Every save bumps the generation: cleanup commits only if nothing saved in between.
+        entry['generation'] = entry.get('generation', 0) + 1
         final = self.path(entry['launchId'])
         tmp = _write_temp(self.dir, entry['launchId'], entry)
         os.replace(tmp, final)
@@ -376,11 +387,15 @@ class Controller:
             raise Refused(f'deadline {iso(deadline)} is not in the future (now {iso(now)})')
         reserved = hourly * (deadline - now) / 3600
         try:
-            # Cleanup must use the account the pod is created in: another account's key sees an
-            # empty listing and 404s, which would otherwise read as a verified deletion.
+            # Cleanup must use the account and key the pod is created with: another account's or
+            # team's key sees an empty listing and 404s, which would read as a verified deletion.
             account = self.api.account_id()
+            # A pod already carrying this name predates the launch: name matching would delete it.
+            existing = sorted(p['id'] for p in self.api.list_pods() if p['name'] == pod_name)
         except (Transient, Hard) as error:
-            raise Refused(f'cannot read the RunPod account for this key: {self.api.scrub(error)}') from None
+            raise Refused(f'cannot read the RunPod account or pods for this key: {self.api.scrub(error)}') from None
+        if existing:
+            raise Refused(f'RunPod already has pod(s) {existing} named {pod_name}; choose a new name')
         with self.ledger.lock():
             others = self.ledger.entries()
             for other in others:
@@ -400,6 +415,7 @@ class Controller:
                 'reservedAt': now, 'state': 'reserved', 'podId': None, 'discoveredPodIds': [],
                 'cleanup': None, 'apiBase': self.api.base if self.api else API_BASE,
                 'controllerSha256': controller_sha256(), 'accountId': account,
+                'keyFingerprint': key_fingerprint(self.api._key()),
             }
             event(entry, now, 'reserve', heldByOthersUsd=round(held, 6))
             self.ledger.create(entry)
@@ -448,6 +464,10 @@ class Controller:
         record.update(accountId=None, podIds=None, listBefore=[], deletes=[], gets=[], listAfter=[],
                       remainingInList=None)
         try:
+            if key_fingerprint(self.api._key()) != entry['keyFingerprint']:
+                raise Hard('this API key is not the one the launch was reserved with (fingerprint '
+                           f'{key_fingerprint(self.api._key())}, expected {entry["keyFingerprint"]}); '
+                           'a key for another team or account cannot verify that pod is gone')
             account = record['accountId'] = self.api.account_id()
             if account != entry['accountId']:
                 raise Hard(f'this key belongs to RunPod account {account}, but the launch was reserved in '
@@ -482,7 +502,7 @@ class Controller:
             self.say(f'{launch_id} already {entry["state"]}')
             return 0
         for _restart in range(RESOLVE_RESTARTS):
-            seen = (entry['state'], entry['podId'])
+            seen = entry.get('generation', 0)
             known = set(entry.get('discoveredPodIds') or [])
             if entry['podId']:
                 known.add(entry['podId'])
@@ -508,11 +528,13 @@ class Controller:
             now = self.clock()
             with self.ledger.lock():
                 current = self.ledger.load(launch_id)
-                if (current['state'], current['podId']) != seen and not settled(current):
-                    # attach (or another command) changed the entry while the API calls ran: the
-                    # result may not cover the attached pod. Record it, then clean up again.
-                    event(current, now, 'cleanup-restarted', previous=list(seen),
-                          current=[current['state'], current['podId']])
+                if current.get('generation', 0) != seen and not settled(current):
+                    # attach or another cleanup saved the entry while these API calls ran (a new pod
+                    # id, newly discovered pods, a new state): this result may not cover them.
+                    # Record it, then clean up again from the current entry.
+                    event(current, now, 'cleanup-restarted', previousGeneration=seen,
+                          currentGeneration=current.get('generation', 0), state=current['state'],
+                          podId=current['podId'], discoveredPodIds=current.get('discoveredPodIds'))
                     self.ledger.save(current)
                     entry = current
                     continue
