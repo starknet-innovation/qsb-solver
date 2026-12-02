@@ -10,6 +10,11 @@ on:
         type: choice
         options: ['86', '89']
         default: '86'
+      # Authorization 2 of docs/pqb/sm89-rtx4090-runpod-qualification-plan.md. Only with cuda_arch 89.
+      push_validation_image:
+        description: Push the checked sm89 archive to GHCR as validation-pqb-sm89-<commit> (validation only)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,10 +27,15 @@ jobs:
       attestations: write
     env:
       CUDA_ARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.cuda_arch || '86' }}
+      PUSH_VALIDATION_IMAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.push_validation_image == true }}
     steps:
       - name: Check the requested architecture and qualification ref
         run: |
           case "$CUDA_ARCH" in 86|89) ;; *) echo "CUDA_ARCH must be 86 or 89" >&2; exit 1 ;; esac
+          # The validation push exists for the sm89 candidate only; refuse rather than silently skip.
+          if [ "$PUSH_VALIDATION_IMAGE" = true ] && [ "$CUDA_ARCH" != 89 ]; then
+            echo "push_validation_image requires cuda_arch 89" >&2; exit 1
+          fi
           # verify_pqb_build.py only accepts builds signed from the dedicated qualification refs.
           case "$GITHUB_REF" in refs/heads/codex/pqb-qualify-*) ;; *) echo "Run from a codex/pqb-qualify-* branch" >&2; exit 1 ;; esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -64,6 +74,26 @@ jobs:
           python3 -c 'import json,os; assert json.load(open("pqb-qualified/binding.json"))["solverCommit"] == os.environ["GITHUB_SHA"]'
           docker run --rm --network none --read-only --entrypoint sh qsb-pqb:qualify -c 'dpkg-query -W; python3 -m pip freeze --all' > pqb-qualified/packages.txt
           printf '%s\n' "$GITHUB_SHA" > pqb-qualified/source-commit
+      - name: Check the grinder holds sm_${{ env.CUDA_ARCH }} machine code and no other
+        run: |
+          # cuobjdump comes from the builder stage's own pinned CUDA image (same digest as the
+          # Dockerfile), run without network: no new mutable tool enters the check.
+          builder=$(sed -n 's/^FROM \(nvidia\/cuda:[^ ]*-devel-[^ ]*@sha256:[a-f0-9]\{64\}\) AS build$/\1/p' worker/pqb/Dockerfile)
+          [ "$(printf '%s\n' "$builder" | grep -c .)" = 1 ] || { echo "Expected one pinned devel builder image" >&2; exit 1; }
+          bin="$RUNNER_TEMP/pqb-grind"
+          mkdir "$bin"
+          id=$(docker create qsb-pqb:qualify)
+          docker cp "$id:/opt/qsb-pqb/grind" "$bin/grind"
+          docker rm "$id"
+          python3 -c 'import hashlib,json,sys; assert hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() == json.load(open("pqb-qualified/build-receipt.json"))["binarySha256"]' "$bin/grind"
+          docker pull --platform linux/amd64 "$builder"
+          docker run --rm --network none --platform linux/amd64 -v "$bin:/work:ro" --entrypoint /usr/local/cuda/bin/cuobjdump \
+            "$builder" --list-elf /work/grind > pqb-qualified/cuobjdump-list-elf.txt
+          cat pqb-qualified/cuobjdump-list-elf.txt
+          archs=$(grep -oE 'sm_[0-9]+[a-z]?' pqb-qualified/cuobjdump-list-elf.txt | sort -u | tr '\n' ' ')
+          if [ "$archs" != "sm_${CUDA_ARCH} " ]; then
+            echo "Expected only sm_${CUDA_ARCH} ELF machine code, found: ${archs:-none}" >&2; exit 1
+          fi
       - name: Scan the exact OCI archive
         run: python3 scripts/image_scan.py oci-archive:pqb-qualified/image.oci.tar pqb-qualified/image-scan
       - name: Bind all retained build assets
@@ -104,4 +134,116 @@ jobs:
           name: pqb-qualified-sm${{ env.CUDA_ARCH }}
           path: pqb-qualified/
           compression-level: 0
+          retention-days: 30
+  # Validation-only registry copy of the exact checked sm89 archive (plan Phase 1, authorization 2).
+  # Not a release: no release tag, descriptor, enrollment or latest. The build job holds no write token.
+  push-validation-image:
+    needs: image
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cuda_arch == '89' && inputs.push_validation_image == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/starknet-innovation/qsb-solver
+      TAG: validation-pqb-sm89-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare OCI transport
+        run: |
+          echo "ARTIFACT=$RUNNER_TEMP/pqb-qualified" >> "$GITHUB_ENV"
+          echo "RECORD=$RUNNER_TEMP/pqb-validation-push" >> "$GITHUB_ENV"
+          RECORD="$RUNNER_TEMP/pqb-validation-push"
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          mkdir "$RECORD"
+          skopeo --version > "$RECORD/skopeo-version.txt"
+      - name: Fetch and recheck this run's checked sm89 archive
+        id: identity
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name pqb-qualified-sm89 --dir "$ARTIFACT"
+          (cd "$ARTIFACT" && sha256sum --strict -c SHA256SUMS)
+          gh attestation verify "$ARTIFACT/image.oci.tar" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/pqb-qualify.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          python3 - <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          sys.path.insert(0,'scripts')
+          import pqb_oci
+          a=Path(os.environ['ARTIFACT'])
+          identity,_,_=pqb_oci.inspect(a/'image.oci.tar')
+          assert json.loads((a/'oci-identity.json').read_text())==identity, 'OCI identity differs from the archive'
+          assert json.loads((a/'build-receipt.json').read_text())['cudaArchitecture']=='89'
+          assert json.loads((a/'binding.json').read_text())['solverCommit']==os.environ['GITHUB_SHA']
+          assert (a/'source-commit').read_text().strip()==os.environ['GITHUB_SHA']
+          assert (a/'cuobjdump-list-elf.txt').is_file()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('digest='+identity['imageDigest']+'\n')
+          PY
+      - name: Authenticate validation push
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Copy the exact archive and require the registry digest to equal oci-identity.json
+        env:
+          DIGEST: ${{ steps.identity.outputs.digest }}
+        run: |
+          case "$DIGEST" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "Bad digest" >&2; exit 1 ;; esac
+          case "$TAG" in validation-pqb-sm89-*) ;; *) echo "Refusing non-validation tag" >&2; exit 1 ;; esac
+          # Never move an existing validation tag to a different image.
+          if skopeo inspect --raw "docker://$IMAGE:$TAG" > "$RECORD/existing-tag-index.json" 2>/dev/null; then
+            [ "sha256:$(sha256sum < "$RECORD/existing-tag-index.json" | cut -d' ' -f1)" = "$DIGEST" ] \
+              || { echo "$TAG already names a different image" >&2; exit 1; }
+          else
+            rm -f "$RECORD/existing-tag-index.json"
+          fi
+          skopeo copy --all --preserve-digests "oci-archive:$ARTIFACT/image.oci.tar" "docker://$IMAGE:$TAG"
+          skopeo inspect --raw "docker://$IMAGE@$DIGEST" > "$RECORD/registry-index.json"
+          skopeo inspect --raw "docker://$IMAGE:$TAG" > "$RECORD/registry-tag-index.json"
+          for f in registry-index.json registry-tag-index.json; do
+            [ "sha256:$(sha256sum < "$RECORD/$f" | cut -d' ' -f1)" = "$DIGEST" ] \
+              || { echo "Registry digest ($f) differs from oci-identity.json" >&2; exit 1; }
+          done
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          a=Path(os.environ['ARTIFACT']);r=Path(os.environ['RECORD'])
+          sums={name:digest for digest,name in (l.split('  ',1) for l in (a/'SHA256SUMS').read_text().splitlines())}
+          record=dict(format='qsb-pqb-validation-push-v1',status='HOLD',purpose='validation only; not a release, descriptor or enrollment',
+                      reference=os.environ['IMAGE']+'@'+os.environ['DIGEST'],tag=os.environ['IMAGE']+':'+os.environ['TAG'],
+                      imageDigest=os.environ['DIGEST'],ociIdentity=json.loads((a/'oci-identity.json').read_text()),
+                      cudaArchitecture='89',sourceCommit=os.environ['GITHUB_SHA'],sourceRef=os.environ['GITHUB_REF'],
+                      githubRunId=os.environ['GITHUB_RUN_ID'],githubRunAttempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                      archiveSha256=sums['image.oci.tar'],qualifiedAssetsSha256Sums=sums)
+          with (r/'validation-push.json').open('x') as out:
+              json.dump(record,out,indent=2,sort_keys=True);out.write('\n')
+          PY
+      - name: Attest the pushed validation digest
+        id: registry-provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-name: ghcr.io/starknet-innovation/qsb-solver
+          subject-digest: ${{ steps.identity.outputs.digest }}
+          push-to-registry: true
+      - name: Retain the signed bundle and bind the push record
+        env:
+          REGISTRY_BUNDLE: ${{ steps.registry-provenance.outputs.bundle-path }}
+        run: |
+          cp "$REGISTRY_BUNDLE" "$RECORD/registry-provenance.jsonl"
+          (cd "$RECORD" && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: pqb-validation-push-sm89
+          path: ${{ runner.temp }}/pqb-validation-push/
           retention-days: 30

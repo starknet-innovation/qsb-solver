@@ -1,0 +1,11 @@
+{
+ "cudaArchitecture": "89",
+ "files": {
+  "grind": "f66c5244c161920efc71e38ea39069548853a02d1845774890b2e6a419a7e393",
+  "pqb_handler.py": "d0da5880a5c5d3c0cc68c5ccea12773d0f420bdbfee7927c913ed9e14734f318",
+  "pqb_ranges.py": "7109b332e705744028de647624493526e11ec75aa1b6732b68057bb9ecd2297a"
+ },
+ "format": "qsb-pqb-candidate-v1",
+ "solverCommit": "e62f9fb9b813031e5fac78ae82195e234cc3ba90",
+ "status": "HOLD"
+}

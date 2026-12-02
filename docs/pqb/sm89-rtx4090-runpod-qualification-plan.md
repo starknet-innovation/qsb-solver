@@ -72,13 +72,23 @@ built.
 1. **Build in CI.** `pqb-qualify.yml` with `CUDA_ARCH=89` produces the OCI archive, the offline
    image check (`worker/pqb/test_image.py`), the image scan and the build receipt, as for sm86.
    - Additionally run `cuobjdump --list-elf` on the binary and confirm it contains `sm_89`
-     machine code.
+     machine code. The workflow does this for every build: it runs `cuobjdump` from the
+     Dockerfile's pinned CUDA devel image (by digest, `--network none`), fails unless the ELF list
+     names `sm_${CUDA_ARCH}` and no other `sm_XX`, and retains `cuobjdump-list-elf.txt` under
+     `SHA256SUMS`.
    - The binary hash is new. No sm86 receipt applies to it.
 2. **Push for the pod.** RunPod pulls an image by reference, so the candidate must be in a
    registry. Push it to GHCR as a **validation-only** tag, `validation-pqb-sm89-<commit>`, with
    build provenance. This follows the `a10g-memory-audit.yml` precedent: it is not a release
    tag, it gets no descriptor, and it is not enrolled. Record the digest, and refer to it only by
    digest from then on.
+   - Mechanism: dispatch `pqb-qualify.yml` with `cuda_arch=89` and `push_validation_image=true`
+     (default false). Only then does the separate `push-validation-image` job (the only one with
+     `packages: write`) copy the build job's checked `image.oci.tar` with
+     `skopeo copy --all --preserve-digests`, require the registry digest to equal
+     `oci-identity.json`'s `imageDigest`, attest it with `push-to-registry: true` and retain
+     `validation-push.json` in the `pqb-validation-push-sm89` artifact.
+   - Setting `push_validation_image=true` requires authorization 2 below.
 3. **Baseline binary.** Extract the v0.2.0 sm86 `grind` from its published image
    (`ghcr.io/starknet-innovation/qsb-solver@sha256:bcc69b5d…`) and bind it by SHA-256. It is the
    comparison baseline, running on the same 4090.
@@ -113,8 +123,12 @@ hardware is allocated.
   Rehearse the fetch on a CPU pod or locally before the paid run. No wallet, key, seed or funded
   output is involved.
 
-  **Open before Phase 3:** how the v0.2.0 baseline `grind` reaches the pod. It must arrive bound
-  by its SHA-256 (the runner refuses any other bytes); the delivery path is not yet chosen.
+  **Baseline delivery:** the v0.2.0 `grind` is extracted locally with
+  `ops/runpod-pqb-qualify/extract_baseline.py` (pinned image digest and `grinderSha256`
+  `c41083a8…` from `qualification.json`), committed at A and listed in the fetch plan as
+  `inputs/baseline/grind` (`stage_inputs.py plan --baseline`), so it arrives bound by its SHA-256
+  like every other input. The real extraction has not run yet; see the
+  [runner README](../../ops/runpod-pqb-qualify/README.md#baseline-v020-sm86-grind).
 - **Collection:** `exec-pod` allows one command per call, at most 25 s and with limited output.
   The plan therefore:
   - keeps the result directory compact, with gzipped native logs;

@@ -21,6 +21,7 @@ See [CONTROLLER.md](CONTROLLER.md) for the pod deadline controller.
 
 | File | Where | Role |
 |---|---|---|
+| `extract_baseline.py` | local | Extracts `/opt/qsb-pqb/grind` from the v0.2.0 OCI archive or layout by reading the layers (no Docker), refusing unless the image, platform and config digests and the file's SHA-256 are the pinned v0.2.0 values. Writes the binary and a receipt. |
 | `stage_inputs.py` | local | `gate-sums`: writes the gate `SHA256SUMS` for the committed `binding.json`/`oci-identity.json`. `plan`: reads every input and tool from commit A with `git show` and writes the fetch plan. |
 | `fetch_inputs.py` | pod | Downloads the plan and every listed file from `starknet-innovation/qsb-solver` at commit A, checks every hash, writes the fetched tree and `fetch-receipt.json`. Stdlib only. |
 | `run_in_pod.py` | pod | The one-shot runner, run from the fetched tree. Binds itself to the plan before any compute. |
@@ -96,6 +97,37 @@ Native logs stay as written, because the unit receipts hash them; the export arc
 Public and synthetic only. No wallet, key, seed, funded output or provider credential belongs in
 the pod. The baseline is the previous release's `grind`, bound by SHA-256.
 
+### Baseline (v0.2.0 sm86 `grind`)
+
+Pinned in `extract_baseline.py` from
+[`qualification.json`](../../docs/pqb/evidence/adoption-2026-11-18/qualification.json):
+image `identity.imageDigest` `sha256:bcc69b5d…6f78` (also `publication-readback.json` `image`),
+`identity.platformDigest`, `identity.configDigest`, and `grinderSha256`
+`c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07` (also the build receipt's
+`binarySha256` in every unit result of `virginia/native.json.gz`). Path `/opt/qsb-pqb/grind`
+(`worker/pqb/Dockerfile`, runtime stage).
+
+It reaches the pod through the same fetch plan as every other input: it is committed at A and
+listed as `inputs/baseline/grind`. The pod needs no registry access or second download source.
+
+1. Locally, from the signed release archive (both parts concatenated; its SHA-256 should be
+   `a490824d…`, recorded in the receipt) or from
+   `skopeo copy --all --preserve-digests docker://ghcr.io/starknet-innovation/qsb-solver@sha256:bcc69b5d… oci:DIR`:
+
+   ```
+   python3 -I ops/runpod-pqb-qualify/extract_baseline.py LAYOUT RUN/baseline/grind RUN/baseline-extract.json
+   ```
+   Commit both with commit A. The binary is the MIT-licensed adapted pqb grinder
+   (`vendor/pqb/LICENSE`, `THIRD_PARTY_NOTICES.md`) statically linked with the CUDA runtime, the
+   same bytes the public v0.2.0 image already distributes; reviewers confirm committing it is
+   acceptable.
+2. Add `--baseline RUN/baseline/grind` to `stage_inputs.py plan`. It refuses unless those bytes at
+   A hash to the pinned `c41083a8…`.
+3. In the pod, after the fetch, `chmod 0755 /root/qsb/inputs/baseline/grind` (the fetcher writes
+   files non-executable; the mode is not part of any hash), then pass
+   `--baseline /root/qsb/inputs/baseline/grind --baseline-sha256 c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07`.
+   The runner hashes it in `environment` and again in `reverify`.
+
 The plan (`qsb-pqb-runpod-fetch-plan-v1`) is `{format, repository, sourceCommit, files: [{path,
 repoPath, sha256}]}`: every file of the fetched tree, sorted by `path`, unique, with no `..`,
 absolute or empty components. `sourceCommit` (A) is the commit every file is fetched at. A file
@@ -108,6 +140,7 @@ FETCHED/
   inputs/gate/                          qualify_*.py run_*.py reference.py expected.json contract.json
                                         fixtures/*.txt binding.json oci-identity.json SHA256SUMS
   inputs/comparison/compare_ranked.py
+  inputs/baseline/grind                 only with stage_inputs.py plan --baseline
   tools/run_in_pod.py  tools/export_chunks.py  tools/fetch_inputs.py
 ```
 
