@@ -197,16 +197,17 @@ the CI dry runs (`tests/test_runpod_pqb_qualify.py`, emulated) and by the paid r
 (`export_chunks.py:136-147`, `reassemble.py:139-153`):
 
 ```sh
-python3 -I $R/qsb/tools/export_chunks.py $R/result --index 0 > $R/capture-0.txt   # header gives "total"
+python3 -I $R/qsb/tools/export_chunks.py $R/result --index 0 --chunk-bytes 393216 > $R/capture-0.txt   # header gives "total"
 cat $R/result.tar.gz.sha256                                                        # H
 TOTAL=...                                                                          # "total" from capture-0's header
-for i in $(seq 1 $((TOTAL-1))); do python3 -I $R/qsb/tools/export_chunks.py $R/result --index $i > $R/capture-$i.txt; done
+# Not `seq 1 $((TOTAL-1))`: BSD/macOS seq counts down for TOTAL=1 and asks for index 1.
+i=1; while [ $i -lt $TOTAL ]; do python3 -I $R/qsb/tools/export_chunks.py $R/result --index $i --chunk-bytes 393216 > $R/capture-$i.txt; i=$((i+1)); done
 python3 -I ops/runpod-pqb-qualify/reassemble.py --out $R/collected --archive-sha256 $H $R/capture-*.txt
 
 # ~5 MB incompressible stand-in: export_chunks only needs SHA256SUMS and exit-code.txt (export_chunks.py:44-63).
 mkdir $R/big && head -c 5000000 /dev/urandom > $R/big/blob.bin && echo 0 > $R/big/exit-code.txt
 (cd $R/big && shasum -a 256 blob.bin exit-code.txt > SHA256SUMS)
-#   then the same export loop (expect 102 chunks at the default 49,152 bytes) and reassemble.
+#   then the same export loop (13 chunks at 393,216 bytes) and reassemble.
 ```
 
 Proof: `reassemble.py` exits 0 and prints `archiveSha256` = `H`, `files`, `resultStatus`. Record

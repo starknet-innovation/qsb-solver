@@ -1,0 +1,16 @@
+{
+ "archive": "REHEARSAL/collected-real.tar.gz",
+ "archiveSha256": "e180b7619aa628fe7f6c2c58e6e095b3bf5a574aedf7329b39db137b2ab5313f",
+ "archiveBytes": 4818,
+ "files": 7,
+ "resultStatus": "failed",
+ "failedSteps": [
+  "environment"
+ ],
+ "notRun": [
+  "gate",
+  "units",
+  "comparison",
+  "reverify"
+ ]
+}
