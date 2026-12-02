@@ -19,7 +19,8 @@ Input: [`tests/pqb_runpod_fixture.py`](../../../../tests/pqb_runpod_fixture.py) 
 
 It builds the 14th gate case (`round0-gap21`, absent on 18 November) from `expected.json`. The
 runner receipts are written by the fixture, not by `run_in_pod.py`. Each fixture directory includes
-`DRY-RUN-RELABELLED.txt`.
+`DRY-RUN-RELABELLED.txt`. The directory is sealed as `result.tar.gz` with `export_chunks.write_archive`,
+the pod's own archiver, and the checker reads that archive against its hash `H`.
 
 | | |
 |---|---|
@@ -27,18 +28,21 @@ runner receipts are written by the fixture, not by `run_in_pod.py`. Each fixture
 | Build artifacts | `qualified/` from CI run 46869841081 plus `image-config.json`. Its SHA-256 `de53d543…` equals `configDigest` and the artifact's `SHA256SUMS` entry |
 | Gate | `gate-SHA256SUMS` at inputs commit A `3d053a4…` (SHA-256 `1d698acc…`), checked by `reviewed_gate` |
 | Consumer | qsb-app `766b28a1aac683e58a79883170d56b6c5cee8ee1` (`main`, the base of draft PR starknet-innovation/qsb-app#175), a clean detached checkout, `npm ci` |
-| Harness | `check_pqb_runpod.py` SHA-256 `1203e7b5…`, fixture `ee6f28fd…` |
+| Fetch plan | `P` `51628f85…` (plan at commit B `1d98edb…`) |
+| Harness | `check_pqb_runpod.py` SHA-256 `0e37bdef…`, fixture `fde63a55…` (after the PR #30 review fixes; the first run used `1203e7b5…` and also passed) |
 
 ## Results
 
 - **Relabelled outputs, sm89 kernel commit:** exit 0, receipt
-  [`consumer-dryrun.json`](consumer-dryrun.json). Fixture `SHA256SUMS` (SHA-256 `5aef88ca…`) is
+  [`consumer-dryrun.json`](consumer-dryrun.json), with `dryRun: true` and a `DRY RUN` scope. Archive
+  `H` `94f4e86a…`; its `SHA256SUMS` member (SHA-256 `5aef88ca…`) is
   [`relabelled-SHA256SUMS`](relabelled-SHA256SUMS). qsb-app's `checkedOutput` accepted all three
   units. It refused each unit with the kernel commit, version or range tampered. `HitChecker`
   re-derived the one emitted candidate (round1, 3 DER bytes, not a full solution), the same as on
   18 November.
 - **Same outputs, kernel commit left at the 18 November `80d306e…`:** refused before qsb-app runs:
-  `Unit kernelCommit differs from the candidate: pinning`. No receipt was written. See
+  `Unit kernelCommit differs from the candidate: pinning`. No receipt was written. Archive `H`
+  `b1b0b5c6…`. See
   [`wrong-kernel-refusal.txt`](wrong-kernel-refusal.txt), the last lines of stderr, and
   [`wrong-kernel-SHA256SUMS`](wrong-kernel-SHA256SUMS). The unit tests also refuse an all-zero
   kernel commit and a proposal whose `kernelCommit` differs from its `solverCommit`.

@@ -3,9 +3,11 @@
   "status": "passed",
   "consumerCommit": "766b28a1aac683e58a79883170d56b6c5cee8ee1",
   "consumerTree": "a6f7001a115fcf93694ed4763d780c3371d4244b",
+  "resultArchiveSha256": "94f4e86acdaec1c711b78f34bc7ab0e962482b5500a31c157f693cddff6556b5",
   "resultSha256SumsSha256": "5aef88cafc21c960b0025af230c1497a547aafa204bf884c49fc3822c4bd784d",
+  "fetchPlanSha256": "51628f85837cd3b4ff144c5174b5c64f48d8e09d62c58cf96fe8b3e3a0fa4eb1",
   "proposalSha256": "4d8c248c28703aae2a17f2bd06e34abee12f67a2f76c4b80dbbec11a34e000ea",
-  "harnessSha256": "1203e7b5e107dcfe908fe5274d65b6ee796b3d40825b4c8764d73edb271b2a32",
+  "harnessSha256": "0e37bdef27d9047c2be5772c918eba29b5f08984c347f562b5cac790cf440fc7",
   "typescriptSha256": "b0ed466d12f1df363863814c480c63842b116a37216dc1bbb3fc5997a08e9e94",
   "nativeGateSha256": "1d698acc539ca41929dfc7a68cde37a71fa26eb33bc692e360c6d8c40198495f",
   "nativeGateCommit": "3d053a493e4b545fbdef074ead2fa880ea5efa18",
@@ -19,6 +21,8 @@
     "gpuUuid": "GPU-00000000-0000-0000-0000-000000000000",
     "driver": "570.00"
   },
+  "dryRun": true,
+  "runnerEvidenceKind": "DRY RUN: relabelled 18 November A10G outputs; not native sm89 evidence",
   "buildMetadataSha256": {
     "SHA256SUMS": "7fe44f3a96173ca8775976ac606c7904c24e7e89d0a21be973f08f1b66d52221",
     "oci-identity.json": "7fc6d23a77d5c29d4f449562bbe8320f44d4a5e70e56349471497ea6f4dddf2a",
@@ -78,9 +82,10 @@
   ],
   "enrolled": false,
   "publicationVerified": false,
-  "scope": "Fresh exact-image native envelopes and CPU cryptographic checks",
+  "scope": "DRY RUN: relabelled outputs through the replay checks; not native evidence",
   "limits": [
     "No new complete solve, served Step Functions, wallet, consensus, miner or broadcast test",
     "Six-sigma gate sanity checked separately; served consumer only enforces accounting bounds"
-  ]
+  ],
+  "consumerScope": "Fresh exact-image native envelopes and CPU cryptographic checks"
 }

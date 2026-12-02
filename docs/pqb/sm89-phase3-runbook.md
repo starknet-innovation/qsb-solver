@@ -426,19 +426,22 @@ the replay modules bind outputs only to `kernelCommit`, and `PICK2_KERNELS` only
 ([starknet-innovation/qsb-app#175](https://github.com/starknet-innovation/qsb-app/pull/175)).
 
 Run it with `scripts/check_pqb_runpod.py`, the RunPod variant of `check_pqb_final.py`, on a clean
-qsb-app checkout, with the receipts outside both checkouts:
+qsb-app checkout, with the receipts outside both checkouts and outside `$CAP/result`. It reads the
+retained archive `$CAP/result.tar.gz` itself, checked against `H` (captured separately in §6 step 2),
+never the extracted directory, whose own `SHA256SUMS` could be resealed. `$A` and `$P` are the
+inputs commit and fetch-plan hash recorded in §2:
 
 ```sh
 python3 scripts/check_pqb_runpod.py proposal --commit e62f9fb9b813031e5fac78ae82195e234cc3ba90 \
     --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified $WORK/proposal.json
-git show A:ops/runpod-pqb-qualify/runs/2026-12-02-sm89/gate-SHA256SUMS > $WORK/gate-SHA256SUMS
-python3 scripts/check_pqb_runpod.py check $APP $APP_COMMIT $CAP/result "$(shasum -a 256 $CAP/result/SHA256SUMS | cut -d' ' -f1)" \
+git show $A:ops/runpod-pqb-qualify/runs/2026-12-02-sm89/gate-SHA256SUMS > $WORK/gate-SHA256SUMS
+python3 scripts/check_pqb_runpod.py check $APP $APP_COMMIT $CAP/result.tar.gz $H \
     $WORK/proposal.json $WORK/consumer --build-artifacts docs/pqb/evidence/sm89-phase1-2026-12-02/qualified \
-    --native-gate-checksums $WORK/gate-SHA256SUMS --native-gate-commit A
+    --native-gate-checksums $WORK/gate-SHA256SUMS --native-gate-commit $A --plan-sha256 $P
 ```
 
-Compare the `SHA256SUMS` hash with the one `reassemble.py` verified. A local dry run on relabelled
-18 November outputs is in [`sm89-phase4-replay-dryrun-2026-12-02`](evidence/sm89-phase4-replay-dryrun-2026-12-02/README.md).
+A local dry run on relabelled 18 November outputs is in
+[`sm89-phase4-replay-dryrun-2026-12-02`](evidence/sm89-phase4-replay-dryrun-2026-12-02/README.md).
 Record the qsb-app commit, the command and `consumer/result.json`.
 
 Pass criteria (plan, unchanged): all 14 gate cases exact before each unit and three complete

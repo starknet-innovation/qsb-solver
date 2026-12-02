@@ -1,22 +1,26 @@
 """Replay a RunPod PQB qualification result through the pinned qsb-app CPU consumer.
 
 The RunPod counterpart of scripts/check_pqb_final.py (AWS/A10G), which stays unchanged. It reads
-the result directory that ops/runpod-pqb-qualify/run_in_pod.py writes, after reassemble.py has
-restored it locally, binds it to the reviewed inputs and the signed build artifacts, and then runs
-the same qsb-app TypeScript check as the AWS version on the three unit outputs.
+the result archive that ops/runpod-pqb-qualify/export_chunks.py made of the run_in_pod.py output
+directory (reassemble.py keeps it as RESULT.tar.gz), binds it to the reviewed inputs and the signed
+build artifacts, and then runs the same qsb-app TypeScript check as the AWS version on the three
+unit outputs.
 
     # 1. the HOLD proposal (no `target`: qsb-app's descriptor schema is strict)
     python3 scripts/check_pqb_runpod.py proposal --build-artifacts DIR --commit SOLVER_COMMIT OUT.json
 
     # 2. the replay, on a clean pinned qsb-app checkout; receipts go outside both checkouts
-    python3 scripts/check_pqb_runpod.py check CONSUMER CONSUMER_COMMIT RESULT_DIR SUMS_SHA256 \
-        PROPOSAL.json OUTPUT --build-artifacts DIR --native-gate-checksums FILE --native-gate-commit A
+    python3 scripts/check_pqb_runpod.py check CONSUMER CONSUMER_COMMIT RESULT.tar.gz H \
+        PROPOSAL.json OUTPUT --build-artifacts DIR --native-gate-checksums FILE --native-gate-commit A \
+        --plan-sha256 P
 
 What differs from the AWS archive, and how each AWS check is carried over:
 
-- Layout. A directory with SHA256SUMS over every file, not a gzip JSON archive. The caller passes
-  the SHA-256 of SHA256SUMS as collected independently (reassemble.py); every file must be listed
-  and match, and no unlisted file may exist. Units are under `units/`, not `unit/`.
+- Layout. A tar.gz of the result directory, not a gzip JSON archive. The caller passes H, the
+  archive SHA-256 the pod wrote to RESULT.tar.gz.sha256 and the operator captured separately; the
+  files are read from the archive itself (regular files and directories only, safe relative
+  paths), never from an extracted copy that could be edited and resealed. The SHA256SUMS member
+  must list every other member with its hash. Units are under `units/`, not `unit/`.
 - `stage.txt == 'all'` becomes the runner's own result.json: format, status `passed`, all five
   steps passed, nothing failed or not run, no test overrides, exit code 0, and units/result.json
   with the three stages in order.
@@ -33,18 +37,25 @@ What differs from the AWS archive, and how each AWS check is carried over:
   native small case and unit must report that device.
 - `workerTimeoutSeconds` must equal `TIMEOUT_SECONDS` of the worker committed at the solver
   commit (840 at the time of writing), and each unit's jobSeconds must stay under it.
-- The gate commit must be the runner's source commit, and the retained fetch plan must list the
-  reviewed gate SHA256SUMS and match every file at that commit, including the runner itself.
+- The gate commit must be the runner's source commit. The retained fetch plan must hash to P, the
+  committed plan's SHA-256 recorded at staging, map tools/run_in_pod.py to its canonical source,
+  list the reviewed gate SHA256SUMS and match every file at that commit.
+- The standalone gate, every unit request and every unit response are bound to the fixed plan: the
+  recorded GPU, the stage, the largest attempt, its work range and the committed contract hash.
+- A result marked as a dry run (DRY-RUN-RELABELLED.txt or a `DRY RUN` evidenceKind) keeps that
+  label in the receipt, which then never reads as native evidence.
 
 No registry write, enrollment or deployment. Results are never rewritten to another identity.
 """
 import argparse
 import base64
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import tarfile
 from pqb_descriptor import (PQB_GENERATOR_COMMIT, ROOT, contract_hash, cuda_architecture, expected_flags,
                             sha, source)
 from check_pqb_final import STAGES, TS, reviewed_gate, unique
@@ -56,7 +67,10 @@ GATE_CASES = 14
 REGISTRY = 'ghcr.io/starknet-innovation/qsb-solver@'
 BUILD_FILES = ('oci-identity.json', 'image-config.json', 'binding.json', 'build-receipt.json')
 CONTROLLER = 'tools/run_in_pod.py'
+CONTROLLER_SOURCE = 'ops/runpod-pqb-qualify/run_in_pod.py'
 GATE_SUMS = 'inputs/gate/SHA256SUMS'
+DRY_RUN_MARKER = 'DRY-RUN-RELABELLED.txt'
+STDERR_SECTION = '\n--- stderr ---\n'                  # run_in_pod appends nvidia-smi stderr after this
 
 
 def safe_relative(name):
@@ -67,36 +81,35 @@ def safe_relative(name):
     return name
 
 
-def read_result_dir(root, sums_sha256):
-    """Every file of the reassembled result directory, bound to its SHA256SUMS and to the caller's hash."""
-    root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError('Result directory missing')
-    sums = (root / 'SHA256SUMS').read_bytes()
-    if sha(sums) != sums_sha256:
-        raise ValueError('Result SHA256SUMS differs from the independently collected hash')
+def read_result_archive(raw, archive_sha256):
+    """Every file of the result archive, bound to the independently captured archive hash H."""
+    if sha(raw) != archive_sha256:
+        raise ValueError('Result archive differs from the independently captured hash')
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as tar:
+        for member in tar.getmembers():
+            name = safe_relative(member.name)
+            if name in files or not (member.isfile() or member.isdir()):
+                raise ValueError('Unsafe result archive member: ' + name)
+            if member.isfile():
+                with tar.extractfile(member) as stream:
+                    files[name] = stream.read()
+    if 'SHA256SUMS' not in files:
+        raise ValueError('Result archive has no SHA256SUMS')
     listed = {}
-    for line in sums.decode().splitlines():
+    for line in files['SHA256SUMS'].decode().splitlines():
         digest, _, name = line.partition('  ')
         if not re.fullmatch('[a-f0-9]{64}', digest) or name in listed or name == 'SHA256SUMS':
             raise ValueError('Invalid result SHA256SUMS')
         listed[safe_relative(name)] = digest
-    actual = set()
-    for path in root.rglob('*'):
-        if path.is_symlink():
-            raise ValueError('Symlink in result directory: ' + str(path.relative_to(root)))
-        if path.is_file():
-            actual.add(path.relative_to(root).as_posix())
-    if actual != set(listed) | {'SHA256SUMS'}:
+    actual = set(files) - {'SHA256SUMS'}
+    if actual != set(listed):
         raise ValueError('Result inventory differs from SHA256SUMS: missing %s, unlisted %s'
-                         % (sorted(set(listed) - actual)[:5], sorted(actual - set(listed) - {'SHA256SUMS'})[:5]))
-    files = {}
+                         % (sorted(set(listed) - actual)[:5], sorted(actual - set(listed))[:5]))
     for name, digest in listed.items():
-        raw = (root / name).read_bytes()
-        if sha(raw) != digest:
+        if sha(files[name]) != digest:
             raise ValueError('Result file hash mismatch: ' + name)
-        files[name] = raw
-    return files
+    return {name: files[name] for name in [*listed, 'SHA256SUMS']}
 
 
 def text(files, name):
@@ -119,7 +132,8 @@ def native_device(files, build):
         raise ValueError('Runner architecture/device receipts disagree')
     if build['receipt'].get('cudaArchitecture') != arch or build['binding'].get('cudaArchitecture') != arch:
         raise ValueError('Run architecture differs from the build')
-    rows = [ln for ln in text(files, 'environment/gpu.csv').splitlines()[1:] if ln.strip()]
+    csv = text(files, 'environment/gpu.csv').split(STDERR_SECTION, 1)[0]
+    rows = [ln for ln in csv.splitlines()[1:] if ln.strip()]
     if len(rows) != 1:
         raise ValueError('Expected exactly one recorded GPU')
     gpu = [c.strip() for c in rows[0].split(',')]
@@ -137,7 +151,7 @@ def worker_timeout(commit):
     return int(found[0])
 
 
-def runner_receipts(files, solver, build, gate, gate_commit):
+def runner_receipts(files, solver, build, gate, gate_commit, plan_sha256, gpu):
     """The checks that replace the AWS stage.txt, runtime-identity-check.json and image.json."""
     result = read(files, 'result.json')
     steps = result.get('steps') or []
@@ -153,7 +167,7 @@ def runner_receipts(files, solver, build, gate, gate_commit):
         raise ValueError('Runner source commit differs from the reviewed gate commit')
     # The fetched tree: plan at the gate commit, runner bytes, reviewed gate inventory.
     plan_raw = files.get('environment/fetch-plan.json')
-    if plan_raw is None or sha(plan_raw) != result['source'].get('planSha256') \
+    if plan_raw is None or sha(plan_raw) != plan_sha256 or result['source'].get('planSha256') != plan_sha256 \
             or result['source'].get('expectedPlanSha256') != result['source'].get('planSha256'):
         raise ValueError('Retained fetch plan differs from the runner receipt')
     plan = json.loads(plan_raw, object_pairs_hook=unique)
@@ -163,9 +177,12 @@ def runner_receipts(files, solver, build, gate, gate_commit):
     for path, row in planned.items():
         if sha(source(gate_commit, row['repoPath'])) != row['sha256']:
             raise ValueError('Fetch plan differs from the reviewed commit: ' + path)
+    if planned.get(CONTROLLER, {}).get('repoPath') != CONTROLLER_SOURCE:
+        raise ValueError('Fetch plan does not map the controller to ' + CONTROLLER_SOURCE)
     if planned.get(GATE_SUMS, {}).get('sha256') != gate['sha256']:
         raise ValueError('Fetched gate SHA256SUMS differs from the reviewed gate')
-    if result['source'].get('controllerSha256') != planned.get(CONTROLLER, {}).get('sha256'):
+    if result['source'].get('controllerSha256') != planned[CONTROLLER]['sha256'] \
+            or planned[CONTROLLER]['sha256'] != sha(source(gate_commit, CONTROLLER_SOURCE)):
         raise ValueError('Runner bytes differ from the planned controller')
     for label in ('before', 'after'):
         fetched = read(files, 'fetched-%s.json' % label)
@@ -192,6 +209,7 @@ def runner_receipts(files, solver, build, gate, gate_commit):
     rows = gate_result.get('correctness') or []
     if gate_result.get('status') != 'passed' or gate_result.get('correctnessPassed') is not True \
             or gate_result.get('nativeDevice') is not True or len(rows) != GATE_CASES \
+            or gpu['device'] not in str((gate_result.get('device') or {}).get('device', '')) \
             or not all(r.get('pass') for r in rows):
         raise ValueError('Standalone native gate did not pass')
     return result
@@ -247,14 +265,14 @@ def verify_small_cases(files, prefix, row, gate, binary_sha, device):
             raise ValueError('Native correctness row differs: ' + case['label'])
 
 
-def native_rows(files, solver, build, gate, gate_commit):
+def native_rows(files, solver, build, gate, gate_commit, plan_sha256):
     """check_pqb_final.native_rows for the RunPod result directory."""
     if gate is None:
         raise ValueError('An independently reviewed native gate is required')
     if solver['kernelCommit'] != solver['solverCommit']:
         raise ValueError('Proposal kernelCommit differs from its solver commit')
     gpu = native_device(files, build)
-    runner_receipts(files, solver, build, gate, gate_commit)
+    runner_receipts(files, solver, build, gate, gate_commit, plan_sha256, gpu)
     all_units = read(files, 'units/result.json')
     if all_units.get('status') != 'passed' or [r['stage'] for r in all_units['stages']] != list(STAGES):
         raise ValueError('Incomplete native stages')
@@ -304,6 +322,17 @@ def native_rows(files, solver, build, gate, gate_commit):
         request = read(files, prefix + 'request.json')['input']
         if response.get('kernelCommit') != solver['kernelCommit'] or request.get('kernelCommit') != solver['kernelCommit']:
             raise ValueError('Unit kernelCommit differs from the candidate: ' + stage)
+        # Bind the response to the fixed plan, not only to its own copy in unit.json: qsb-app derives
+        # the expected job from the response, so a self-consistent other unit must not pass.
+        planned_range = ranges['work_range'](stage, attempt)
+        if response.get('stage') != stage or response.get('attempt') != attempt \
+                or response.get('workRange') != planned_range \
+                or response.get('manifestHash') != solver['searchContract'] \
+                or request.get('manifestHash') != solver['searchContract'] \
+                or response.get('searchVersion') != solver['searchVersion'] \
+                or request.get('searchVersion') != solver['searchVersion'] \
+                or request.get('protocol') != solver['protocol']:
+            raise ValueError('Unit request/response differ from the fixed plan: ' + stage)
         fixture = 'pin' if stage == 'pinning' else stage
         problem = source(commit, 'research/pqb-ranked/tests/fixtures/' + fixture + '.txt').replace(
             b'gate_bits 12\n', b'gate_bits 24\n')
@@ -380,10 +409,19 @@ def build_proposal(artifacts, commit, cuda_arch='89'):
                 enrollmentApproved=False, qualification='pending')
 
 
-def check(app, commit, result_dir, sums_sha256, proposal_path, out, artifacts, gate_checksums, gate_commit):
-    app, out = app.resolve(), out.resolve()
+def is_dry_run(files):
+    kind = str(read(files, 'result.json').get('evidenceKind', ''))
+    return DRY_RUN_MARKER in files or kind.startswith('DRY RUN')
+
+
+def check(app, commit, archive, archive_sha256, proposal_path, out, artifacts, gate_checksums, gate_commit,
+          plan_sha256):
+    app, out, archive = app.resolve(), out.resolve(), Path(archive).resolve()
     if out.is_relative_to(ROOT) or out.is_relative_to(app):
         raise ValueError('Keep working receipts outside both checkouts')
+    extracted = archive.with_name(archive.name.removesuffix('.tar.gz'))
+    if out == archive or archive.is_relative_to(out) or out.is_relative_to(extracted):
+        raise ValueError('Keep working receipts outside the retained result')
     def git(*args):
         return subprocess.check_output(['git', '-C', str(app), *args], text=True).strip()
     if git('rev-parse', 'HEAD') != commit or git('status', '--porcelain'):
@@ -400,8 +438,9 @@ def check(app, commit, result_dir, sums_sha256, proposal_path, out, artifacts, g
             or build['binding']['solverCommit'] != solver['solverCommit']:
         raise ValueError('Descriptor differs from build artifact')
     gate = reviewed_gate(gate_checksums.read_bytes(), gate_commit, solver, build)
-    files = read_result_dir(result_dir, sums_sha256)
-    rows, gpu = native_rows(files, solver, build, gate, gate_commit)
+    files = read_result_archive(archive.read_bytes(), archive_sha256)
+    rows, gpu = native_rows(files, solver, build, gate, gate_commit, plan_sha256)
+    dry_run = is_dry_run(files)
     out.mkdir(parents=True, exist_ok=False)
     (out / 'check.mts').write_text(TS)
     (out / 'input.json').write_text(json.dumps(dict(proposal=proposal, rows=rows)))
@@ -411,11 +450,13 @@ def check(app, commit, result_dir, sums_sha256, proposal_path, out, artifacts, g
     (out / 'stdout').write_text(result.stdout); (out / 'stderr').write_text(result.stderr)
     runner = read(files, 'result.json')
     receipt = dict(format='qsb-pqb-runpod-consumer-v1', status='failed', consumerCommit=commit,
-                   consumerTree=git('rev-parse', 'HEAD^{tree}'), resultSha256SumsSha256=sums_sha256,
+                   consumerTree=git('rev-parse', 'HEAD^{tree}'), resultArchiveSha256=archive_sha256,
+                   resultSha256SumsSha256=sha(files['SHA256SUMS']), fetchPlanSha256=plan_sha256,
                    proposalSha256=sha(proposal_path.read_bytes()), harnessSha256=sha(Path(__file__).read_bytes()),
                    typescriptSha256=sha(TS.encode()), nativeGateSha256=gate['sha256'], nativeGateCommit=gate['commit'],
                    runnerSourceCommit=runner['sourceCommit'], runnerControllerSha256=runner['source']['controllerSha256'],
-                   imageRef=runner['imageRef'], gpu=gpu,
+                   imageRef=runner['imageRef'], gpu=gpu, dryRun=dry_run,
+                   runnerEvidenceKind=runner.get('evidenceKind'),
                    buildMetadataSha256={name: sha((artifacts / name).read_bytes()) for name in ('SHA256SUMS',) + BUILD_FILES},
                    consumerLockSha256=sha((app / 'package-lock.json').read_bytes()),
                    runtimeLimits=['Image config bound to the build artifact only; a pod cannot inspect the pulled image',
@@ -424,6 +465,9 @@ def check(app, commit, result_dir, sums_sha256, proposal_path, out, artifacts, g
         receipt.update(json.loads(result.stdout))
     else:
         receipt['error'] = result.stderr
+    if dry_run:   # never let the TypeScript scope label a relabelled fixture as native evidence
+        receipt.update(scope='DRY RUN: relabelled outputs through the replay checks; not native evidence',
+                       consumerScope=receipt.get('scope'))
     (out / 'result.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt, indent=2))
     return result.returncode
@@ -438,14 +482,16 @@ def main(argv=None):
     q.add_argument('--cuda-arch', choices=('86', '89'), default='89')
     q.add_argument('output', type=Path)
     c = sub.add_parser('check', help='verify a RunPod result directory and replay it through qsb-app')
-    c.add_argument('consumer', type=Path); c.add_argument('commit'); c.add_argument('result', type=Path)
-    c.add_argument('sums_sha256', help='SHA-256 of the result SHA256SUMS, collected independently')
+    c.add_argument('consumer', type=Path); c.add_argument('commit')
+    c.add_argument('archive', type=Path, help='the reassembled result archive, e.g. $CAP/result.tar.gz')
+    c.add_argument('archive_sha256', help='H: the archive SHA-256 captured separately from the pod')
     c.add_argument('proposal', type=Path); c.add_argument('output', type=Path)
     c.add_argument('--build-artifacts', type=Path, required=True,
                    help='Exact independently attestation-verified build artifact directory, with image-config.json')
     c.add_argument('--native-gate-checksums', type=Path, required=True,
                    help='Reviewed gate SHA256SUMS at the gate commit, not a checksum from the result')
     c.add_argument('--native-gate-commit', required=True, help='Exact reviewed inputs commit (the runner source commit)')
+    c.add_argument('--plan-sha256', required=True, help='P: SHA-256 of the committed fetch plan, recorded at staging')
     a = p.parse_args(argv)
     if a.command == 'proposal':
         proposal = build_proposal(a.build_artifacts, a.commit, a.cuda_arch)
@@ -454,8 +500,8 @@ def main(argv=None):
         a.output.write_text(json.dumps(proposal, indent=1) + '\n')
         print(json.dumps(proposal, indent=1))
         return 0
-    return check(a.consumer, a.commit, a.result, a.sums_sha256, a.proposal, a.output, a.build_artifacts,
-                 a.native_gate_checksums, a.native_gate_commit)
+    return check(a.consumer, a.commit, a.archive, a.archive_sha256, a.proposal, a.output, a.build_artifacts,
+                 a.native_gate_checksums, a.native_gate_commit, a.plan_sha256)
 
 
 if __name__ == '__main__':

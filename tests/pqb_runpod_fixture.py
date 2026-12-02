@@ -11,12 +11,16 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ops/runpod-pqb-qualify'))
+from export_chunks import write_archive  # noqa: E402  the pod's own reproducible tar.gz
 ARCHIVE = ROOT / 'docs/pqb/evidence/adoption-2026-11-18/virginia/native.json.gz'
 QUALIFIED = ROOT / 'docs/pqb/evidence/sm89-phase1-2026-12-02/qualified'
 INPUTS_COMMIT = '3d053a493e4b545fbdef074ead2fa880ea5efa18'      # commit A, tag evidence/pqb-sm89-inputs-3d053a4
 PLAN_COMMIT = '1d98edb0e856ca5d3d2e2ef964f775ffb7839b71'        # commit B, tag evidence/pqb-sm89-plan-1d98edb
+PLAN_SHA256 = '51628f85837cd3b4ff144c5174b5c64f48d8e09d62c58cf96fe8b3e3a0fa4eb1'  # P, recorded at staging
 RUN_DIR = 'ops/runpod-pqb-qualify/runs/2026-12-02-sm89/'
 SM89_COMMIT = 'e62f9fb9b813031e5fac78ae82195e234cc3ba90'
 OLD_COMMIT = '80d306ec74b0c5f5a8bd95a2c94ab047bafd2a28'
@@ -58,8 +62,24 @@ def synthesized_case(case):
     return stdout, ''.join(h + '\n' for h in case['hits']), report
 
 
+def available():
+    """True when the pinned evidence commits are in this clone (a shallow checkout lacks them)."""
+    return all(subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', c + '^{commit}'],
+                              capture_output=True).returncode == 0
+               for c in (INPUTS_COMMIT, PLAN_COMMIT, SM89_COMMIT))
+
+
+def archive_of(out):
+    """Seal OUTDIR as the pod does: OUTDIR.tar.gz (export_chunks.write_archive). Returns (path, H)."""
+    out = Path(out)
+    path = out.with_name(out.name + '.tar.gz')
+    with open(path, 'wb') as stream:
+        write_archive(out, stream)
+    return path, sha(path.read_bytes())
+
+
 def relabel(out, kernel_commit=SM89_COMMIT):
-    """Write the relabelled RunPod result directory; return the SHA-256 of its SHA256SUMS."""
+    """Write the relabelled RunPod result directory and its archive; return (archive path, H)."""
     out = Path(out)
     out.mkdir()
     old = json.loads(gzip.decompress(ARCHIVE.read_bytes()))
@@ -153,23 +173,22 @@ def relabel(out, kernel_commit=SM89_COMMIT):
         path.write_bytes(raw)
     sums = ''.join('%s  %s\n' % (sha(raw), name) for name, raw in sorted(files.items())).encode()
     (out / 'SHA256SUMS').write_bytes(sums)
-    return sha(sums)
+    return archive_of(out)
 
 
 def rewrite(out, name, transform):
-    """Edit one file of a fixture and re-seal SHA256SUMS; return the new SHA256SUMS hash."""
+    """Edit one file of a fixture, re-seal SHA256SUMS and the archive (as a forger would); return (path, H)."""
     out = Path(out)
     (out / name).write_bytes(transform((out / name).read_bytes()))
     rows = []
     for line in (out / 'SHA256SUMS').read_text().splitlines():
         digest, _, path = line.partition('  ')
         rows.append('%s  %s\n' % (sha((out / path).read_bytes()), path))
-    sums = ''.join(rows).encode()
-    (out / 'SHA256SUMS').write_bytes(sums)
-    return sha(sums)
+    (out / 'SHA256SUMS').write_bytes(''.join(rows).encode())
+    return archive_of(out)
 
 
 if __name__ == '__main__':
     import sys
     target, commit = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else SM89_COMMIT
-    print(relabel(target, commit))
+    print('%s %s' % relabel(target, commit))

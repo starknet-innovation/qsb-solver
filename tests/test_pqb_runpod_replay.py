@@ -1,10 +1,13 @@
 """scripts/check_pqb_runpod.py on relabelled 18 November outputs. Local only: no pod, no qsb-app run."""
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -17,19 +20,40 @@ import pqb_runpod_fixture as fixture  # noqa: E402
 
 QUALIFIED = fixture.QUALIFIED
 A = fixture.INPUTS_COMMIT
+P = fixture.PLAN_SHA256
 SM89 = fixture.SM89_COMMIT
 
 
-def sums_hash(root):
-    return hashlib.sha256((Path(root) / 'SHA256SUMS').read_bytes()).hexdigest()
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
 
 
+def tar_gz(members):
+    """A tar.gz of (name, bytes or None for a directory, type) rows, for hostile-archive tests."""
+    stream = io.BytesIO()
+    with gzip.GzipFile(fileobj=stream, mode='wb', mtime=0) as gz, tarfile.open(fileobj=gz, mode='w') as tar:
+        for name, data, kind in members:
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            if kind == tarfile.SYMTYPE:
+                info.linkname = 'result.json'
+            if data is not None:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            else:
+                tar.addfile(info)
+    return stream.getvalue()
+
+
+# Shallow checkouts (release.yml, candidate.yml) lack the pinned evidence commits; ci.yml fetches
+# full history and runs these.
+@unittest.skipUnless(fixture.available(), 'pinned sm89 evidence commits not in this clone')
 class RunpodReplayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.base = Path(cls.tmp.name) / 'base'
-        fixture.relabel(cls.base)
+        cls.archive, cls.h = fixture.relabel(cls.base)
         cls.proposal = runpod.build_proposal(QUALIFIED, SM89)
         cls.build = runpod.load_build(QUALIFIED)
         cls.gate = runpod.reviewed_gate(source(A, fixture.RUN_DIR + 'gate-SHA256SUMS'), A,
@@ -44,92 +68,112 @@ class RunpodReplayTests(unittest.TestCase):
         shutil.copytree(self.base, target / 'r')
         return target / 'r'
 
-    def rows(self, root, solver=None):
-        files = runpod.read_result_dir(root, sums_hash(root))
-        return runpod.native_rows(files, solver or self.proposal['solver'], self.build, self.gate, A)
+    def files(self, archive, h=None):
+        raw = Path(archive).read_bytes()
+        return runpod.read_result_archive(raw, h or sha(raw))
 
-    def refuses(self, root, message, solver=None):
+    def rows(self, archive, solver=None, plan=P):
+        return runpod.native_rows(self.files(archive), solver or self.proposal['solver'], self.build,
+                                  self.gate, A, plan)
+
+    def refuses(self, archive, message, solver=None, plan=P):
         with self.assertRaisesRegex(ValueError, message):
-            self.rows(root, solver)
+            self.rows(archive, solver, plan)
 
     def edit_json(self, root, name, change):
         def transform(raw):
             value = json.loads(raw)
             change(value)
             return (json.dumps(value, indent=1, sort_keys=True) + '\n').encode()
-        return fixture.rewrite(root, name, transform)
+        return fixture.rewrite(root, name, transform)[0]
+
+    def reseal_unit(self, root, stage, index):
+        """Re-hash a unit's result.json into units/result.json, as a forger would."""
+        digest = sha((root / 'units' / stage / 'result.json').read_bytes())
+        return self.edit_json(root, 'units/result.json',
+                              lambda v: v['stages'][index].update(resultSha256=digest))
 
     # ----- layout -----
     def test_relabelled_runpod_layout_passes(self):
-        rows, gpu = self.rows(self.base)
+        rows, gpu = self.rows(self.archive)
         self.assertEqual([r['stage'] for r in rows], ['pinning', 'round0', 'round1'])
         self.assertEqual(gpu['device'], 'RTX 4090')
         self.assertEqual(gpu['cudaArchitecture'], '89')
         for row in rows:
             self.assertEqual(row['response']['kernelCommit'], SM89)
         self.assertEqual(sum(len(r['response']['candidates']) for r in rows), 1)
+        self.assertTrue(runpod.is_dry_run(self.files(self.archive)))
 
-    def test_layout_requires_independent_sums_hash(self):
-        with self.assertRaisesRegex(ValueError, 'independently collected'):
-            runpod.read_result_dir(self.base, '0' * 64)
+    def test_archive_requires_the_captured_hash(self):
+        with self.assertRaisesRegex(ValueError, 'independently captured'):
+            runpod.read_result_archive(self.archive.read_bytes(), '0' * 64)
 
-    def test_layout_refuses_changed_unlisted_and_missing_files(self):
+    def test_a_resealed_archive_does_not_match_h(self):
         root = self.copy()
-        (root / 'units/round0/work/P.txt').write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
-            runpod.read_result_dir(root, sums_hash(root))
-        root = self.copy()
-        (root / 'extra.txt').write_text('x')
-        with self.assertRaisesRegex(ValueError, 'unlisted'):
-            runpod.read_result_dir(root, sums_hash(root))
-        root = self.copy()
-        os.remove(root / 'reverify.json')
-        with self.assertRaisesRegex(ValueError, 'missing'):
-            runpod.read_result_dir(root, sums_hash(root))
+        archive, _ = fixture.rewrite(root, 'units/round0/work/P.txt', lambda raw: b'changed')
+        with self.assertRaisesRegex(ValueError, 'independently captured'):
+            runpod.read_result_archive(archive.read_bytes(), self.h)
 
-    def test_layout_refuses_symlinks_and_escaping_paths(self):
-        root = self.copy()
-        os.remove(root / 'reverify.json')
-        os.symlink(self.base / 'reverify.json', root / 'reverify.json')
-        with self.assertRaisesRegex(ValueError, 'Symlink'):
-            runpod.read_result_dir(root, sums_hash(root))
-        root = self.copy()
-        sums = (root / 'SHA256SUMS').read_text() + '%s  ../outside\n' % ('0' * 64)
-        (root / 'SHA256SUMS').write_text(sums)
-        with self.assertRaisesRegex(ValueError, 'Unsafe'):
-            runpod.read_result_dir(root, sums_hash(root))
+    def test_archive_inventory_must_equal_its_sums(self):
+        sums = b'%s  a.txt\n' % sha(b'a').encode()
+        for members, message in (
+                ([('SHA256SUMS', sums, tarfile.REGTYPE), ('a.txt', b'b', tarfile.REGTYPE)], 'hash mismatch'),
+                ([('SHA256SUMS', sums, tarfile.REGTYPE), ('a.txt', b'a', tarfile.REGTYPE),
+                  ('b.txt', b'b', tarfile.REGTYPE)], 'unlisted'),
+                ([('SHA256SUMS', sums, tarfile.REGTYPE)], 'missing'),
+                ([('a.txt', b'a', tarfile.REGTYPE)], 'no SHA256SUMS'),
+                ([('SHA256SUMS', sums, tarfile.REGTYPE), ('a.txt', b'a', tarfile.REGTYPE),
+                  ('link', None, tarfile.SYMTYPE)], 'Unsafe result archive member'),
+                ([('SHA256SUMS', sums, tarfile.REGTYPE), ('../a.txt', b'a', tarfile.REGTYPE)], 'Unsafe'),
+                ([('SHA256SUMS', sums, tarfile.REGTYPE), ('a.txt', b'a', tarfile.REGTYPE),
+                  ('a.txt', b'a', tarfile.REGTYPE)], 'Unsafe result archive member')):
+            raw = tar_gz(members)
+            with self.assertRaisesRegex(ValueError, message):
+                runpod.read_result_archive(raw, sha(raw))
+        raw = tar_gz([('d', None, tarfile.DIRTYPE), ('SHA256SUMS', sums.replace(b'a.txt', b'd/a.txt'),
+                                                      tarfile.REGTYPE), ('d/a.txt', b'a', tarfile.REGTYPE)])
+        self.assertEqual(set(runpod.read_result_archive(raw, sha(raw))), {'d/a.txt', 'SHA256SUMS'})
 
     def test_aws_unit_directory_is_not_read(self):
         root = self.copy()
         os.rename(root / 'units', root / 'unit')
         lines = (root / 'SHA256SUMS').read_text().replace('  units/', '  unit/')
         (root / 'SHA256SUMS').write_text(lines)
-        self.refuses(root, 'Missing result file: units/result.json')
+        archive, _ = fixture.archive_of(root)
+        self.refuses(archive, 'Missing result file: units/result.json')
 
     # ----- receipts that replace stage.txt, runtime-identity-check.json and image.json -----
     def test_gpu_comes_from_the_receipts(self):
         root = self.copy()
-        fixture.rewrite(root, 'environment/gpu.csv', lambda raw: raw.replace(b'GeForce RTX 4090', b'A10G')
-                        .replace(b', 8.9,', b', 8.6,'))
-        self.refuses(root, 'Recorded GPU')
+        archive, _ = fixture.rewrite(root, 'environment/gpu.csv', lambda raw: raw.replace(
+            b'GeForce RTX 4090', b'A10G').replace(b', 8.9,', b', 8.6,'))
+        self.refuses(archive, 'Recorded GPU')
         root = self.copy()
-        self.edit_json(root, 'environment/identity.json', lambda v: v.update(expectedDevice='A10G'))
-        self.refuses(root, 'architecture/device')
+        self.refuses(self.edit_json(root, 'environment/identity.json', lambda v: v.update(expectedDevice='A10G')),
+                     'architecture/device')
         root = self.copy()
         self.edit_json(root, 'units/pinning/result.json',
                        lambda v: v['unit']['device'][0].update(device='NVIDIA A10G'))
-        self.refuses(root, 'Native stage summary differs')   # the units summary binds every result.json
+        self.refuses(self.reseal_unit(root, 'pinning', 0), 'Largest native unit')
+
+    def test_gpu_csv_with_nvidia_smi_stderr_is_read(self):
+        root = self.copy()
+        archive, _ = fixture.rewrite(root, 'environment/gpu.csv',
+                                     lambda raw: raw + b'\n--- stderr ---\nWARNING: persistence mode off\n')
+        self.assertEqual(self.rows(archive)[1]['device'], 'RTX 4090')
+
+    def test_standalone_gate_must_run_on_the_recorded_gpu(self):
+        root = self.copy()
+        self.refuses(self.edit_json(root, 'gate/result.json', lambda v: v.update(device={'device': 'NVIDIA A10G'})),
+                     'Standalone native gate')
 
     def test_small_case_device_must_be_the_recorded_gpu(self):
         root = self.copy()
         name = 'units/round1/small-cases/00/stdout.txt'
         fixture.rewrite(root, name, lambda raw: raw.replace(b'GeForce RTX 4090', b'A10G'))
-        # the unit result.json records each retained file hash; re-seal it as a forger would
         self.edit_json(root, 'units/round1/result.json', lambda v: v['files'].update(
-            {name[len('units/round1/'):]: hashlib.sha256((root / name).read_bytes()).hexdigest()}))
-        self.edit_json(root, 'units/result.json', lambda v: v['stages'][2].update(
-            resultSha256=hashlib.sha256((root / 'units/round1/result.json').read_bytes()).hexdigest()))
-        self.refuses(root, 'completion/device differs')
+            {name[len('units/round1/'):]: sha((root / name).read_bytes())}))
+        self.refuses(self.reseal_unit(root, 'round1', 2), 'completion/device differs')
 
     def test_runner_must_have_passed_every_step(self):
         for change, message in (
@@ -139,13 +183,33 @@ class RunpodReplayTests(unittest.TestCase):
                 (lambda v: v.update(testOverrides={'allowEmulatedGate': True}), 'did not succeed'),
                 (lambda v: v.update(imageRef=v['imageRef'][:-1] + '0'), 'image reference'),
                 (lambda v: v.update(sourceCommit='0' * 40), 'source commit'),
-                (lambda v: v['source'].update(controllerSha256='0' * 64), 'planned controller')):
+                (lambda v: v['source'].update(controllerSha256='0' * 64), 'planned controller'),
+                (lambda v: v['source'].pop('controllerSha256'), 'planned controller')):
             root = self.copy()
-            self.edit_json(root, 'result.json', change)
-            self.refuses(root, message)
+            self.refuses(self.edit_json(root, 'result.json', change), message)
         root = self.copy()
-        fixture.rewrite(root, 'exit-code.txt', lambda raw: b'1\n')
-        self.refuses(root, 'did not succeed')
+        archive, _ = fixture.rewrite(root, 'exit-code.txt', lambda raw: b'1\n')
+        self.refuses(archive, 'did not succeed')
+
+    def test_fetch_plan_is_bound_to_p_and_the_canonical_controller(self):
+        self.refuses(self.archive, 'Retained fetch plan', plan='0' * 64)
+        # A resealed plan that maps the controller to another committed file and matches its own
+        # runner receipt is still refused: it no longer hashes to P.
+        root = self.copy()
+        other = 'ops/runpod-pqb-qualify/fetch_inputs.py'
+        other_sha = sha(source(A, other))
+
+        def remap(plan):
+            for row in plan['files']:
+                if row['path'] == 'tools/run_in_pod.py':
+                    row.update(repoPath=other, sha256=other_sha)
+        self.edit_json(root, 'environment/fetch-plan.json', remap)
+        new_p = sha((root / 'environment/fetch-plan.json').read_bytes())
+        archive = self.edit_json(root, 'result.json', lambda v: v['source'].update(
+            planSha256=new_p, expectedPlanSha256=new_p, controllerSha256=other_sha))
+        self.refuses(archive, 'Retained fetch plan')
+        # Even if the operator were handed that plan's hash, the controller mapping is refused.
+        self.refuses(archive, 'controller to ops/runpod-pqb-qualify/run_in_pod.py', plan=new_p)
 
     def test_installed_image_identity_replaces_docker_inspect(self):
         for name, change, message in (
@@ -157,29 +221,41 @@ class RunpodReplayTests(unittest.TestCase):
                 ('fetched-after.json', lambda v: v.update(status='failed'), 'Fetched tree'),
                 ('gate/result.json', lambda v: v['correctness'].pop(), 'Standalone native gate')):
             root = self.copy()
-            self.edit_json(root, name, change)
-            self.refuses(root, message)
+            self.refuses(self.edit_json(root, name, change), message)
 
     def test_worker_timeout_comes_from_the_committed_worker(self):
         self.assertEqual(runpod.worker_timeout(SM89), 840)
         root = self.copy()
         self.edit_json(root, 'units/round0/result.json', lambda v: v.update(workerTimeoutSeconds=900))
-        self.edit_json(root, 'units/result.json', lambda v: v['stages'][1].update(
-            resultSha256=hashlib.sha256((root / 'units/round0/result.json').read_bytes()).hexdigest()))
-        self.refuses(root, 'Native artifact identity differs')
+        self.refuses(self.reseal_unit(root, 'round0', 1), 'Native artifact identity differs')
+
+    def test_unit_response_is_bound_to_the_fixed_plan(self):
+        """A self-consistent response (worker-result.json = unit.workerResult) for another unit is refused."""
+        for change in (lambda r: r.update(attempt=1), lambda r: r.update(manifestHash='0' * 64),
+                       lambda r: r['workRange'].update(start='1'), lambda r: r.update(stage='round0')):
+            root = self.copy()
+            response = json.loads((root / 'units/pinning/worker-result.json').read_bytes())
+            change(response)
+            self.edit_json(root, 'units/pinning/worker-result.json', lambda v: (v.clear(), v.update(response)))
+            raw = (root / 'units/pinning/worker-result.json').read_bytes()
+            self.edit_json(root, 'units/pinning/result.json', lambda v: (
+                v['unit'].update(workerResult=response), v['files'].update({'worker-result.json': sha(raw)})))
+            self.refuses(self.reseal_unit(root, 'pinning', 0), 'fixed plan')
+        root = self.copy()
+        self.edit_json(root, 'units/round0/request.json', lambda v: v['input'].update(manifestHash='0' * 64))
+        raw = (root / 'units/round0/request.json').read_bytes()
+        self.edit_json(root, 'units/round0/result.json', lambda v: v['files'].update({'request.json': sha(raw)}))
+        self.refuses(self.reseal_unit(root, 'round0', 1), 'fixed plan')
 
     # ----- kernel commit -----
     def test_wrong_kernel_commit_is_refused(self):
-        root = Path(tempfile.mkdtemp(dir=self.tmp.name)) / 'wrong'
-        fixture.relabel(root, fixture.OLD_COMMIT)
-        self.refuses(root, 'kernelCommit differs from the candidate')
-        root = Path(tempfile.mkdtemp(dir=self.tmp.name)) / 'zero'
-        fixture.relabel(root, '0' * 40)
-        self.refuses(root, 'kernelCommit differs from the candidate')
+        for commit in (fixture.OLD_COMMIT, '0' * 40):
+            archive, _ = fixture.relabel(Path(tempfile.mkdtemp(dir=self.tmp.name)) / 'r', commit)
+            self.refuses(archive, 'kernelCommit differs from the candidate')
 
     def test_proposal_kernel_commit_must_be_its_solver_commit(self):
         solver = dict(self.proposal['solver'], kernelCommit=fixture.OLD_COMMIT)
-        self.refuses(self.base, 'kernelCommit differs from its solver commit', solver)
+        self.refuses(self.archive, 'kernelCommit differs from its solver commit', solver)
 
     # ----- proposal -----
     def test_proposal_is_held_strict_and_bound_to_the_sm89_build(self):
@@ -214,10 +290,26 @@ class RunpodReplayTests(unittest.TestCase):
         with self.assertRaises(OSError):
             runpod.build_proposal(artifacts, SM89)
 
-    def test_check_keeps_receipts_outside_both_checkouts(self):
+    # ----- receipts -----
+    def test_check_keeps_receipts_outside_checkouts_and_the_retained_result(self):
+        args = ('x', self.archive, self.h, Path('p'))
+        rest = (QUALIFIED, Path('g'), A, P)
         with self.assertRaisesRegex(ValueError, 'outside both checkouts'):
-            runpod.check(Path(self.tmp.name), 'x', self.base, sums_hash(self.base), Path('p'),
-                         ROOT / 'tmp-receipts', QUALIFIED, Path('g'), A)
+            runpod.check(Path(self.tmp.name) / 'app', *args, ROOT / 'tmp-receipts', *rest)
+        for out in (self.base / 'consumer', self.archive, self.archive.parent):
+            with self.assertRaisesRegex(ValueError, 'outside the retained result'):
+                runpod.check(Path(self.tmp.name) / 'app', *args, out, *rest)
+
+    def test_dry_run_marker_is_detected(self):
+        root = self.copy()
+        os.remove(root / runpod.DRY_RUN_MARKER)
+        (root / 'SHA256SUMS').write_text(''.join(
+            ln + '\n' for ln in (root / 'SHA256SUMS').read_text().splitlines()
+            if not ln.endswith(runpod.DRY_RUN_MARKER)))
+        archive, _ = fixture.archive_of(root)
+        self.assertTrue(runpod.is_dry_run(self.files(archive)))      # evidenceKind still says DRY RUN
+        archive = self.edit_json(root, 'result.json', lambda v: v.update(evidenceKind='Native qualification'))
+        self.assertFalse(runpod.is_dry_run(self.files(archive)))
 
     def test_native_device_table_mirrors_the_runner(self):
         sys.path.insert(0, str(ROOT / 'ops/runpod-pqb-qualify'))
