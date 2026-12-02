@@ -52,17 +52,17 @@ audit and cannot be inferred from enrollment or serving.
 
 ## Evidence and limits
 
-For v0.3.0, the [publication record](promotion/2026-10-01-publication.md) binds the
-[native component checks](promotion/2026-10-01-a10g-components.md), run on two A10G
+For v0.3.0, the [publication record](promotion/archive/2026-10-01-publication.md) binds the
+[native component checks](promotion/archive/2026-10-01-a10g-components.md), run on two A10G
 replicas, the binary identities and the candidate's release scan. That scan found
 no fixable findings on 1 October; nothing rescans published images. No matched
 performance run was made for v0.3.0: its binaries are byte-identical to v0.2.0 and
 only runtime libraries received patch releases, so the September results below
 apply by an applicability judgement, not a new measurement.
 
-For v0.2.0, the [publication record](promotion/2026-09-26-publication.md) binds the native
+For v0.2.0, the [publication record](promotion/archive/2026-09-26-publication.md) binds the native
 component checks, binary identities and final review. The
-[matched A10G results](promotion/2026-09-26-a10g-performance.md) report subset round 1
+[matched A10G results](promotion/archive/2026-09-26-a10g-performance.md) report subset round 1
 about 31–32% faster, round 2 about 1.6–1.7% faster, and unchanged pinning.
 These are bounded per-stage comparisons. Full-range times are projections;
 they are not measured complete-pipeline throughput, withdrawal latency or
@@ -88,13 +88,13 @@ artifact-specific applicability assessment.
 
 ## Historical records
 
-The dated files under `docs/promotion/` preserve observations and plans at their
+The dated files under `docs/promotion/archive/` preserve observations and plans at their
 recorded dates. September 25 HOLD statements and pending gate lists were
 superseded for the exact published artifact by the September 26 publication
 record; the October 1 records apply to the v0.3.0 artifact. They do not apply
-unchanged to new artifacts, and are not instructions to restart completed tests. Raw JSON receipts and their paths are retained.
+unchanged to new artifacts, and are not instructions to restart completed tests. Raw JSON receipts and their paths under `docs/promotion/evidence/` are retained.
 
-[Archived ranked-v1 tooling](../research/archived-validation/README.md) and
-[the original sm89 validation batch](../worker/promotion/validation/README.md)
-remain historical references. Vendored upstream documentation is preserved with
+[The original sm89 validation batch](../worker/promotion/validation/README.md)
+remains a historical reference. Completed one-off September audit workflows and ranked-v1
+tooling remain preserved in Git history. Vendored upstream documentation is preserved with
 its source snapshot; it is not current qsb-solver operational guidance.

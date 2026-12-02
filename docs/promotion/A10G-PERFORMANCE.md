@@ -1,6 +1,6 @@
 # Matched A10G performance gate
 
-Status: **executed and passed on 26 September 2026**. See [the results](2026-09-26-a10g-performance.md): subset round 1 about +31–32%, round 2 about +1.6–1.7%, pinning unchanged, all candidate full-range projections under 840 s. The preparation notes below are kept as the method record.
+Status: **executed and passed on 26 September 2026**. See [the results](archive/2026-09-26-a10g-performance.md): subset round 1 about +31–32%, round 2 about +1.6–1.7%, pinning unchanged, all candidate full-range projections under 840 s. The preparation notes below are kept as the method record.
 
 The frozen optimized candidate remains source43c77084648aa0f4cbcb1589abfcc792c9cc0d9d,
 image sha256:e22afc720df17dd280678e610ea0861dcbd297e17baf6b9a5a264782aeb7f32d.
@@ -61,7 +61,7 @@ were prerequisites subsequently completed for the results linked above.
 The original 2^31 plan is superseded before execution. Recorded exact-candidate
 A10G samples of 2^26 ranks took 2.101/2.119 seconds in round1 and 1.430/1.438
 seconds in round2, including approximately 0.62 seconds of startup. The
-[sizing receipt](2026-09-25-a10g-performance-sizing.json) uses those measured
+[sizing receipt](archive/2026-09-25-a10g-performance-sizing.json) uses those measured
 startup/slope pairs to size 2^29 samples, with a planning allowance of twice the
 candidate time for each unmeasured baseline run. This allowance is not a measured
 baseline speedup. The resulting 24-run estimate fits the 600-second internal

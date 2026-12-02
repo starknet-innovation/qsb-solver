@@ -2,7 +2,7 @@
 
 The exact sm86 combined image is published and its descriptor enrolled in qsb-app;
 see [verified status](../README.md). Native correctness and matched per-stage
-performance are recorded in [the publication record](2026-09-26-publication.md).
+performance are recorded in [the publication record](archive/2026-09-26-publication.md).
 New image identities require their own evidence assessment. This guide grants no
 cloud budget, wallet access, deployment or transaction authorization.
 
