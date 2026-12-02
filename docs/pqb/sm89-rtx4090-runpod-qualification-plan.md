@@ -43,6 +43,11 @@ byte-for-byte valid:
 | `scripts/pqb_descriptor.py` | `cudaArchitecture != '86'`, flags `-arch=sm_86`, target `aws-sm86` |
 | `research/pqb-ranked/measure/qualify_image.py` | receipt `cudaArchitecture != '86'` |
 | `research/pqb-ranked/measure/run_full_unit.py` | receipt `cudaArchitecture != '86'` |
+| `research/pqb-ranked/measure/compare_ranked.py` | baseline `BASELINE_SHA` (v0.1.0) and device `A10G` |
+
+The expected architecture, and for the comparison the baseline SHA-256, come from the caller,
+never from the artifact being checked. Without arguments each script keeps its 18 November
+behaviour.
 
 Also add:
 
@@ -54,9 +59,10 @@ Also add:
    the pod. It keeps the one-shot result marker, the fixed deadline and the fail-closed exit
    statuses. It writes one result directory with `SHA256SUMS`, and it exits non-zero unless every
    check passed.
-3. **Dry runs.** Extend `tests/test_pqb_measure.py` and `tests/test_pqb_qualify_all.py` to run the
-   new runner against the emulated binaries. Cover a wrong answer, a lost batch, a deadline miss
-   and a second run into the same marker. Each must fail.
+3. **Dry runs.** Add `tests/test_runpod_pqb_qualify.py`, which runs the new runner against the
+   emulated binaries, using the real `run_measure.py` and `qualify_all.py`. Cover a wrong answer,
+   a lost batch, a deadline miss and a second run into the same marker. Each must fail. Extend
+   `tests/test_pqb_qualify_all.py` for the architecture argument.
 
 The whole suite must pass locally and in CI. This lands as a reviewed PR before any image is
 built.
