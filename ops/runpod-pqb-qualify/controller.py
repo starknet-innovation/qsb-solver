@@ -42,6 +42,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 OPEN_STATES = {'reserved', 'launched', 'unknown', 'cleanup-unverified'}
 RESOLVED_STATES = {'deleted', 'absent'}
+PENDING = 3                     # exit status: absent before the deadline, recheck required
+RESOLVE_RESTARTS = 3
 
 
 def settled(entry):
@@ -155,6 +157,22 @@ class RunPodAPI:
         if status == 429 or status >= 500:
             raise Transient(f'GET {path}: HTTP {status}')
         raise Hard(f'GET {path}: HTTP {status}')
+
+    def account_id(self):
+        """The id of the account the key belongs to (GET /account; docs.runpod.io
+        api-reference-v2/account/get-your-account, checked 2026-12-02). The email is not kept."""
+        status, body = self.request('GET', '/account')
+        if status == 429 or status >= 500:
+            raise Transient(f'GET /account: HTTP {status}')
+        if status != 200:
+            raise Hard(f'GET /account: HTTP {status}')
+        try:
+            account = json.loads(body)['id']
+            if not isinstance(account, str) or not account:
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            raise Hard('GET /account: malformed body') from None
+        return account
 
     def list_pods(self):
         """Every pod on every page, or raise: an incomplete listing never counts as clean."""
@@ -351,6 +369,12 @@ class Controller:
         if deadline <= now:
             raise Refused(f'deadline {iso(deadline)} is not in the future (now {iso(now)})')
         reserved = hourly * (deadline - now) / 3600
+        try:
+            # Cleanup must use the account the pod is created in: another account's key sees an
+            # empty listing and 404s, which would otherwise read as a verified deletion.
+            account = self.api.account_id()
+        except (Transient, Hard) as error:
+            raise Refused(f'cannot read the RunPod account for this key: {self.api.scrub(error)}') from None
         with self.ledger.lock():
             others = self.ledger.entries()
             for other in others:
@@ -369,11 +393,11 @@ class Controller:
                 'budgetUsd': budget, 'hourlyUsd': hourly, 'reservedUsd': round(reserved, 6),
                 'reservedAt': now, 'state': 'reserved', 'podId': None, 'discoveredPodIds': [],
                 'cleanup': None, 'apiBase': self.api.base if self.api else API_BASE,
-                'controllerSha256': controller_sha256(),
+                'controllerSha256': controller_sha256(), 'accountId': account,
             }
             event(entry, now, 'reserve', heldByOthersUsd=round(held, 6))
             self.ledger.create(entry)
-        self.say(f'reserved {launch_id}: pod name {pod_name}, deadline {iso(deadline)}, '
+        self.say(f'reserved {launch_id} in RunPod account {account}: pod name {pod_name}, deadline {iso(deadline)}, '
                  f'${reserved:.4f} of ${budget} (${held:.4f} held by earlier entries)')
         return 0
 
@@ -414,6 +438,10 @@ class Controller:
     def _attempt(self, entry, known):
         """One pass. Return (verified, record). Raises Transient or Hard."""
         name = entry['podName']
+        account = self.api.account_id()
+        if account != entry['accountId']:
+            raise Hard(f'this key belongs to RunPod account {account}, but the launch was reserved in '
+                       f'{entry["accountId"]}; its listing and 404s say nothing about that pod')
         pods, pages = self.api.list_pods()
         for pod in pods:
             if pod['name'] == name and pod['id']:
@@ -431,62 +459,89 @@ class Controller:
         return all_gone and not remaining, record
 
     def resolve(self, launch_id, reason):
-        """Delete every pod this entry owns (its id and exact-name matches) and verify. Returns exit code."""
+        """Delete every pod this entry owns (its id and exact-name matches) and verify.
+
+        Returns 0 when settled, 3 when found absent before the deadline (pending: recheck at or
+        after it), 1 when cleanup is unverified."""
         entry = self.ledger.load(launch_id)
         if settled(entry):
             self.say(f'{launch_id} already {entry["state"]}')
             return 0
-        known = set(entry.get('discoveredPodIds') or [])
-        if entry['podId']:
-            known.add(entry['podId'])
-        started, errors, record, verified, attempts = self.clock(), [], None, False, 0
-        for attempt in range(self.max_attempts):
-            attempts = attempt + 1
-            try:
-                verified, record = self._attempt(entry, known)
-                if verified:
+        for _restart in range(RESOLVE_RESTARTS):
+            seen = (entry['state'], entry['podId'])
+            known = set(entry.get('discoveredPodIds') or [])
+            if entry['podId']:
+                known.add(entry['podId'])
+            started, errors, record, verified, attempts = self.clock(), [], None, False, 0
+            for attempt in range(self.max_attempts):
+                attempts = attempt + 1
+                try:
+                    verified, record = self._attempt(entry, known)
+                    if verified:
+                        break
+                    errors.append({'attempt': attempts, 'at': self.clock(), 'error': 'not yet verified',
+                                   'remainingInList': record['remainingInList']})
+                except Transient as error:
+                    errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error)})
+                except Hard as error:
+                    errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error),
+                                   'hard': True})
                     break
-                errors.append({'attempt': attempts, 'at': self.clock(), 'error': 'not yet verified',
-                               'remainingInList': record['remainingInList']})
-            except Transient as error:
-                errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error)})
-            except Hard as error:
-                errors.append({'attempt': attempts, 'at': self.clock(), 'error': self.api.scrub(error), 'hard': True})
-                break
-            if attempt + 1 < self.max_attempts:
-                self.sleep(min(BACKOFF_BASE * 2 ** attempt, BACKOFF_CAP))
-        now = self.clock()
-        with self.ledger.lock():
-            entry = self.ledger.load(launch_id)
-            entry['discoveredPodIds'] = sorted(known)
-            if verified:
-                state = 'deleted' if known else 'absent'
-            else:
-                state = 'cleanup-unverified'
-            cleanup = {'reason': reason, 'startedAt': started, 'attempts': attempts, 'errors': errors,
-                       'lastAttempt': record, 'verified': verified,
-                       # The controller that made these provider calls, which may differ from the
-                       # one that reserved the launch (recorded at reserve time).
-                       'controllerSha256': controller_sha256(),
-                       'controllerMatchesReserve': controller_sha256() == entry.get('controllerSha256'),
-                       'verifiedAt': now if verified else None, 'verifiedAtIso': iso(now) if verified else None}
-            if settled(entry) and not verified:
-                event(entry, now, 'cleanup-attempt-after-resolution', cleanup=cleanup)
-            else:
-                entry['state'] = state
-                entry['cleanup'] = cleanup
-                event(entry, now, 'cleanup', state=state, reason=reason, attempts=attempts)
-            self.ledger.save(entry)
-            final = entry['state']
-        if final in RESOLVED_STATES:
+                if attempt + 1 < self.max_attempts:
+                    self.sleep(min(BACKOFF_BASE * 2 ** attempt, BACKOFF_CAP))
+            now = self.clock()
+            with self.ledger.lock():
+                current = self.ledger.load(launch_id)
+                if (current['state'], current['podId']) != seen and not settled(current):
+                    # attach (or another command) changed the entry while the API calls ran: the
+                    # result may not cover the attached pod. Record it, then clean up again.
+                    event(current, now, 'cleanup-restarted', previous=list(seen),
+                          current=[current['state'], current['podId']])
+                    self.ledger.save(current)
+                    entry = current
+                    continue
+                entry = current
+                entry['discoveredPodIds'] = sorted(known)
+                if verified:
+                    state = 'deleted' if known else 'absent'
+                else:
+                    state = 'cleanup-unverified'
+                cleanup = {'reason': reason, 'startedAt': started, 'attempts': attempts, 'errors': errors,
+                           'lastAttempt': record, 'verified': verified,
+                           # The controller that made these provider calls, which may differ from the
+                           # one that reserved the launch (recorded at reserve time).
+                           'controllerSha256': controller_sha256(),
+                           'controllerMatchesReserve': controller_sha256() == entry.get('controllerSha256'),
+                           'verifiedAt': now if verified else None,
+                           'verifiedAtIso': iso(now) if verified else None}
+                # Every receipt is kept; `cleanup` only points at the latest one.
+                entry.setdefault('cleanupHistory', []).append(cleanup)
+                if settled(entry) and not verified:
+                    event(entry, now, 'cleanup-attempt-after-resolution', attempts=attempts)
+                else:
+                    entry['state'] = state
+                    entry['cleanup'] = cleanup
+                    event(entry, now, 'cleanup', state=state, reason=reason, attempts=attempts)
+                self.ledger.save(entry)
+                final = entry['state']
+            break
+        else:
+            self.warn(f'CLEANUP UNVERIFIED for {launch_id}: the entry kept changing during cleanup. '
+                      'Run reconcile again.')
+            return 1
+        if final == 'deleted' or settled(entry):
             if known:
                 how = f'pods {sorted(known)} deleted; verified by GET 404 and a complete listing'
             else:
                 how = (f'no pod named {entry["podName"]} exists; verified by a complete listing only '
                        '(no pod id to GET)')
-            pending = '' if settled(entry) else '; rechecked until the deadline, as a create may still appear'
-            self.say(f'{launch_id} {final}: {how} at {iso(now)}{pending}')
+            self.say(f'{launch_id} {final}: {how} at {iso(now)}')
             return 0
+        if final == 'absent':
+            self.warn(f'PENDING {launch_id}: no pod named {entry["podName"]} at {iso(now)}, verified by a '
+                      f'complete listing only. This is before the deadline {iso(entry["deadline"])}, so a '
+                      'create may still appear: not settled. Run reconcile again at or after the deadline.')
+            return PENDING
         self.warn(f'CLEANUP UNVERIFIED for {launch_id} (pod name {entry["podName"]}, ids {sorted(known)}). '
                   'It may still be billing. Delete it in the RunPod console now, then run reconcile.')
         return 1
@@ -516,15 +571,13 @@ class Controller:
 
     def reconcile(self, launch_id=None):
         entries = [self.ledger.load(launch_id)] if launch_id else self.ledger.entries()
-        code = 0
-        for entry in entries:
-            if settled(entry):
-                continue
-            code |= self.resolve(entry['launchId'], 'reconcile')
+        codes = [self.resolve(entry['launchId'], 'reconcile') for entry in entries if not settled(entry)]
+        code = 1 if 1 in codes else PENDING if PENDING in codes else 0
         now = self.clock()
         held = sum(exposure_usd(e, now) for e in self.ledger.entries())
-        self.say(f'reconcile: {"all resolved" if code == 0 else "UNRESOLVED entries remain"}; '
-                 f'estimated exposure ${held:.4f} (estimate, not provider billing)')
+        status = {0: 'all settled', 1: 'UNRESOLVED entries remain',
+                  PENDING: 'PENDING: absent before the deadline; reconcile again at or after it'}[code]
+        self.say(f'reconcile: {status}; estimated exposure ${held:.4f} (estimate, not provider billing)')
         return code
 
 
@@ -575,7 +628,7 @@ def main(argv=None, http=None, base=None, env=None, clock=time.time, sleep=time.
         if attempts < 1:
             raise Refused('--max-attempts must be at least 1')
         control = Controller(ledger, api=api, clock=clock, sleep=sleep, out=out, err=err, max_attempts=attempts)
-        if args.command in ('watch', 'delete', 'reconcile'):
+        if args.command in ('reserve', 'watch', 'delete', 'reconcile'):
             api._key()  # fail before blocking for hours, not at the deadline
         if args.command == 'reserve':
             return control.reserve(args.launch_id, args.pod_name, args.deadline, args.budget_usd, args.hourly_usd)

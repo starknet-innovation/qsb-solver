@@ -27,13 +27,20 @@ class FakeRunPod:
         self.calls = []
         self.page_size = page_size
         self.sticky_get_200 = set()
+        self.account = 'acct-launch'
+        self.on_list = None             # called before answering a listing (to simulate races)
 
     def __call__(self, method, url, headers):
         assert url.startswith(BASE), url
         assert headers['Authorization'] == 'Bearer ' + KEY
         parsed = urllib.parse.urlparse(url[len(BASE):])
-        kind = 'list' if parsed.path == '/pods' else 'pod'
         self.calls.append((method, parsed.path))
+        if parsed.path == '/account':
+            return 200, json.dumps({'id': self.account, 'email': 'someone@example.invalid'})
+        kind = 'list' if parsed.path == '/pods' else 'pod'
+        if kind == 'list' and self.on_list:
+            hook, self.on_list = self.on_list, None
+            hook()
         queue = self.script.get((method, kind))
         if queue:
             override = queue.pop(0)
@@ -109,7 +116,7 @@ class ControllerTest(unittest.TestCase):
         entry = self.entry()
         self.assertEqual(entry['state'], 'reserved')
         self.assertAlmostEqual(entry['reservedUsd'], 0.89 * 1.5)
-        self.assertEqual(self.api.calls, [])
+        self.assertEqual(self.api.calls, [('GET', '/account')])      # only the account identity
 
     def test_reserve_over_budget_refused(self):
         self.assertEqual(self.reserve(minutes=600, budget='5', hourly='0.89'), 2)
@@ -284,12 +291,15 @@ class ControllerTest(unittest.TestCase):
 
     def test_reconcile_reserved_without_pod_is_absent(self):
         self.assertEqual(self.reserve('l1', 'never-created'), 0)
-        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l1'), 0)
+        # Before the deadline an absence is pending, not success.
+        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l1'), ctl.PENDING)
+        self.assertIn('PENDING', self.out.getvalue())
+        self.assertNotIn('all settled', self.out.getvalue())
         self.assertEqual(self.entry()['state'], 'absent')
         self.assertFalse(any(m == 'DELETE' for m, _ in self.api.calls))
         self.assertEqual(self.entry()['cleanup']['lastAttempt']['gets'], [])
-        self.assertIn('complete listing only', self.out.getvalue())   # no GET 404 is claimed
-        self.assertNotIn('GET 404', self.out.getvalue())
+        self.assertIn('complete listing only', self.err.getvalue())   # no GET 404 is claimed
+        self.assertNotIn('GET 404', self.out.getvalue() + self.err.getvalue())
         # Before the deadline an early 'absent' keeps its reservation: a create may still appear.
         self.assertEqual(self.reserve('l2', 'n2', minutes=330), 2)
         # Rechecked after the deadline, it is final and releases the reservation.
@@ -302,7 +312,7 @@ class ControllerTest(unittest.TestCase):
     def test_pod_that_appears_after_an_early_absent_is_still_deleted(self):
         self.assertEqual(self.reserve('l1', 'qsb-pqb-l1'), 0)
         self.assertEqual(self.run_cli('unknown', '--launch-id', 'l1'), 0)
-        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertEqual(self.run_cli('reconcile'), ctl.PENDING)
         self.assertEqual(self.entry()['state'], 'absent')
         # The uncertain create lands later, and nobody attaches it.
         self.api.pods['late1'] = {'id': 'late1', 'name': 'qsb-pqb-l1', 'status': 'RUNNING'}
@@ -311,7 +321,7 @@ class ControllerTest(unittest.TestCase):
         self.assertNotIn('late1', self.api.pods)
         # The watcher does not exit on an early absent either: it rechecks at the deadline.
         self.assertEqual(self.reserve('l2', 'qsb-pqb-l2'), 0)
-        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l2'), 0)
+        self.assertEqual(self.run_cli('reconcile', '--launch-id', 'l2'), ctl.PENDING)
         self.api.pods['late2'] = {'id': 'late2', 'name': 'qsb-pqb-l2', 'status': 'RUNNING'}
         self.assertEqual(self.run_cli('watch', '--launch-id', 'l2'), 0)
         self.assertEqual(self.entry('l2')['state'], 'deleted')
@@ -348,6 +358,57 @@ class ControllerTest(unittest.TestCase):
         self.assertNotIn(KEY, text)
         self.assertNotIn(KEY, self.out.getvalue() + self.err.getvalue())
         self.assertIn('[REDACTED]', text)
+
+    # -- account binding, kept receipts and races
+
+    def test_reserve_records_the_account_and_cleanup_refuses_another(self):
+        self.launch()
+        self.assertEqual(self.entry()['accountId'], 'acct-launch')
+        self.assertNotIn('someone@example.invalid', json.dumps(self.entry()))   # email not kept
+        self.api.account = 'acct-other'                 # the operator switched keys
+        code = ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1', '--max-attempts', '2'],
+                        http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
+                        sleep=self.clock.sleep, out=self.out, err=self.err)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+        self.assertIn('pod1', self.api.pods)            # nothing was claimed or deleted
+        self.assertFalse(any(m == 'DELETE' for m, _ in self.api.calls))
+        self.api.account = 'acct-launch'
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertEqual(self.entry()['state'], 'deleted')
+
+    def test_every_cleanup_receipt_is_kept(self):
+        self.launch()
+        self.api.sticky_get_200.add('pod1')
+        ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1', '--max-attempts', '1'],
+                 http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
+                 sleep=self.clock.sleep, out=self.out, err=self.err)
+        first = self.entry()['cleanup']
+        self.api.sticky_get_200.clear()
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        entry = self.entry()
+        self.assertEqual(len(entry['cleanupHistory']), 2)
+        self.assertEqual(entry['cleanupHistory'][0], first)            # the failed receipt survives
+        self.assertFalse(entry['cleanupHistory'][0]['verified'])
+        self.assertEqual(entry['cleanup'], entry['cleanupHistory'][-1])
+
+    def test_attach_during_cleanup_restarts_it_with_the_attached_pod(self):
+        self.assertEqual(self.reserve(), 0)
+        self.assertEqual(self.run_cli('unknown', '--launch-id', 'l1'), 0)
+        self.clock.now = T0 + 91 * 60                   # past the deadline: an absence would settle
+
+        def late_create():
+            # The create lands under another name; attach records it while cleanup is listing.
+            self.api.pods['podZ'] = {'id': 'podZ', 'name': 'renamed', 'status': 'RUNNING'}
+            ctl.main(['attach', '--ledger', str(self.ledger), '--launch-id', 'l1', '--pod-id', 'podZ'],
+                     http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
+                     sleep=self.clock.sleep, out=io.StringIO(), err=io.StringIO())
+        self.api.on_list = late_create
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        entry = self.entry()
+        self.assertEqual(entry['state'], 'deleted')
+        self.assertNotIn('podZ', self.api.pods)
+        self.assertIn('cleanup-restarted', [e['action'] for e in entry['events']])
 
 
 if __name__ == '__main__':

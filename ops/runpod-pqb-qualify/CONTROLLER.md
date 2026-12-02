@@ -25,6 +25,15 @@ comment at the top of `controller.py`.
 - `RUNPOD_API_KEY` is read from the environment at request time. It is never written to the
   ledger, printed or put in argv; error text and response bodies are scrubbed, and recorded pod
   bodies have `env` values and secret-named fields replaced. Redirects are not followed.
+- **Account binding.** `reserve` records the id of the RunPod account the key belongs to
+  (`GET /v2/account`; the email is not kept). Every cleanup pass checks it again, and a key for
+  another account makes the cleanup `cleanup-unverified` without any DELETE. Another account's
+  key would see an empty listing and 404s, which must not read as a verified deletion.
+- **Receipts are kept.** Every cleanup pass is appended to `cleanupHistory`; `cleanup` is the
+  latest. A failed attempt's evidence survives a later successful one.
+- **Concurrent attach.** If the entry's state or pod id changes while cleanup is calling the API
+  (an `attach` landing), the result is not committed: the change is recorded as
+  `cleanup-restarted` and cleanup runs again with the attached pod.
 
 ## Sequence
 
@@ -52,7 +61,7 @@ nohup caffeinate -i python3 $C watch --ledger $L --launch-id $ID > "$L/$ID.watch
 python3 $C delete --ledger $L --launch-id $ID
 
 # 5. Before anything else happens, and after any doubt:
-python3 $C reconcile --ledger $L            # exit 0 only if every entry is deleted or absent
+python3 $C reconcile --ledger $L            # exit 0 only when every entry is settled
 ```
 
 The watcher may also be started right after `reserve`: at the deadline it looks the pod up by
@@ -79,8 +88,9 @@ at once. The outcome is `deleted` (verified, with the last attempt's raw status 
 redacted bodies), `absent` (no pod by id or name existed, verified by a complete listing; there is no id to GET) or
 `cleanup-unverified`, which prints `CLEANUP UNVERIFIED` and exits 1.
 
-Exit codes: 0 resolved or recorded; 1 cleanup unverified or entries unresolved; 2 refused (nothing
-changed).
+Exit codes: 0 settled or recorded; 1 cleanup unverified or entries unresolved; 2 refused (nothing
+changed); 3 pending: absent before the deadline, so not settled; run `reconcile` again at or after
+the deadline.
 
 ## What it cannot protect against
 
