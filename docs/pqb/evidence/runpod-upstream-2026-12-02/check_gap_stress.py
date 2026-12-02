@@ -10,7 +10,7 @@ Each row is [build, problem_set, kind, start, count, result]. Expectations:
 - every other case is a positive control: status `ok`, complete hit set (`got == want`), no
   bad subset and no block with four boundaries.
 """
-import gzip, json, sys
+import gzip, hashlib, json, sys
 from collections import Counter
 
 # The complete plan of a full (not --quick) gap_stress.py run: cases per (build, problem set, kind).
@@ -23,6 +23,10 @@ EXPECTED = {
     ('unchanged', 'v1_round0', 'refuse'): 1,
     ('grind20', 'gap20_round0', 'range'): 113,
 }
+# sha256 of the sorted case identities [build, problem set, kind, start, count] of that plan, one
+# JSON array per line. Both retained result files have exactly these 628 distinct cases.
+PLAN_CASES = 628
+PLAN_SHA256 = '1ecf8562cc72772391728679f4c294efcd198831d50ea595bddf17820b75eb7a'
 
 
 def rows(path):
@@ -34,8 +38,9 @@ def rows(path):
 
 
 def check(path):
-    problems, seen, control_mismatch, inventory = [], Counter(), 0, Counter()
+    problems, seen, control_mismatch, inventory, ids = [], Counter(), 0, Counter(), []
     for build, name, kind, start, count, r in rows(path):
+        ids.append(json.dumps([build, name, kind, start, count]))
         inventory[(build, name, 'refuse' if kind == 'refuse' else 'range')] += 1
         seen[(build, 'refuse' if kind == 'refuse' else r.get('status'))] += 1
         where = f'{build} {name} {kind} {start}+{count}: {r.get("status")}'
@@ -54,6 +59,11 @@ def check(path):
         elif (r.get('status') != 'ok' or r.get('got') != r.get('want') or r.get('bad')
               or r.get('n4') or not r.get('bad_eq_four')):
             problems.append('positive case failed: ' + where)
+    if len(set(ids)) != len(ids):
+        problems.append('%d duplicate case identities' % (len(ids) - len(set(ids))))
+    plan = hashlib.sha256('\n'.join(sorted(ids)).encode()).hexdigest()
+    if len(ids) != PLAN_CASES or plan != PLAN_SHA256:
+        problems.append('case identities differ from the full plan (%d cases, sha256 %s)' % (len(ids), plan))
     if dict(inventory) != EXPECTED:
         problems.append('case inventory differs from the full plan: %s' % sorted(
             (k, inventory.get(k, 0), EXPECTED.get(k, 0)) for k in set(inventory) | set(EXPECTED)
