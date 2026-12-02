@@ -1,8 +1,9 @@
 # RunPod in-pod PQB qualification
 
 **Nothing in this directory authorizes a launch, a registry push, spending, publication or
-enrollment.** Each needs its own go-ahead under the sm89 plan
-(`docs/pqb/sm89-rtx4090-runpod-qualification-plan.md`, branch `claude/pqb-sm89-4090-plan`) and `AGENTS.md`. These tools only run inside a pod
+enrollment.** Each needs its own go-ahead under the
+[sm89 plan](../../docs/pqb/sm89-rtx4090-runpod-qualification-plan.md) and `AGENTS.md`. These
+tools only run inside a pod
 that an authorized session already created, and locally afterwards.
 
 A RunPod pod is itself a container, with no Docker on the host, so the

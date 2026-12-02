@@ -102,11 +102,11 @@ def script(path, text):
 class Fixture:
     """An installed worker, staged public inputs, a committed-style manifest and stand-ins."""
 
-    def __init__(self, root, arch='89'):
+    def __init__(self, root, arch='89', binary=None):
         self.root = root
         self.worker = root / 'opt-qsb-pqb'
         self.worker.mkdir()
-        shutil.copy(BINARY, self.worker / 'grind')
+        shutil.copy(binary or BINARY, self.worker / 'grind')
         for name in ('pqb_handler.py', 'pqb_ranges.py'):
             shutil.copy(ROOT / 'worker/pqb' / name, self.worker / name)
         files = {n: sha256(self.worker / n) for n in ('grind', 'pqb_handler.py', 'pqb_ranges.py')}
@@ -230,6 +230,27 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(steps['reverify']['status'], 'passed')    # hashes re-checked after a failure too
         self.assertFalse((self.out / 'units').exists())
         self.assertTrue((self.out / 'gate/failed-invocations/00/invocation.json').is_file())
+
+    def test_lost_batch_in_the_gate_stops_before_units(self):
+        # The kernel's own lost-hits path: with a one-hit buffer, any batch with more hits loses
+        # them, and a ranged run must exit 6 ("the range is not complete") instead of reporting it.
+        source = Path(self.temp.name) / 'grind-hitcap1.cu'
+        text = (ROOT / 'research/pqb-ranked/grind.cu').read_text()
+        self.assertEqual(text.count('static const uint HIT_CAP = 1u << 20;'), 1)
+        source.write_text(text.replace('static const uint HIT_CAP = 1u << 20;', 'static const uint HIT_CAP = 1u;'))
+        shutil.rmtree(self.root / 'opt-qsb-pqb')
+        shutil.rmtree(self.root / 'bin')
+        shutil.rmtree(self.fx.inputs)
+        self.fx = Fixture(self.root, binary=emu.build(source))
+        status = self.fx.runner(self.out).run()
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertEqual(steps['gate']['status'], 'failed')
+        self.assertIn('native correctness gate failed', steps['gate']['error'])
+        self.assertEqual(result['notRun'], ['units', 'comparison'])
+        self.assertFalse((self.out / 'units').exists())
+        lost = [p for p in (self.out / 'gate').rglob('stderr*') if 'range is not complete' in p.read_text()]
+        self.assertTrue(lost)                                      # the lost hits are retained as evidence
 
     def test_failed_unit_stops_the_comparison(self):
         status = self.fx.runner(self.out, units_mode='fail-round0').run()
