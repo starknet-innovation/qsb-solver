@@ -79,7 +79,8 @@ and its unhandled exceptional curve cases are outside what these checks can dete
 | Round 1 | 4.70 | 4.916 (×1.046) | 4.534 (×0.965) | 4.630 (×0.985) |
 
 Upstream's published 4090 rates reproduce to within about 1.5% on average. Hosts of the same
-card differ by about 5%. The US-IL-1 GPUs had a lower maximum SM clock (3105 MHz against
+card differ by 5–8% depending on stage: EU-RO-1 is faster by 5.3% for pinning, 7.6% for round 0
+and 8.4% for round 1. The US-IL-1 GPUs had a lower maximum SM clock (3105 MHz against
 3135 MHz) and a much slower host CPU. These are 45-second steady-state component rates; they
 exclude startup, build, transfer and verification.
 
@@ -116,10 +117,11 @@ Current v1 (pick2) tables place 10-byte slots 31 bytes apart, a 21-byte gap afte
 The `eccdd09` stride-3 tables used 32 bytes, a 22-byte gap. Each release handles this
 differently:
 
-- **v0.1.0 and `main`:** they still require 22. They refuse every current-v1 round problem
+- **v0.1.0 and `main` (`6ad5b68`, which does not yet contain the v0.2.0 branch):** they still
+  require 22. They refuse every current-v1 round problem
   with `slots too close` (exit 4), and reproduced that refusal on CPU emulation on 2 December.
   This fails closed.
-- **v0.2.0 (this branch, `pqb-aws-sm86-v0.2.0`):** the kernel and request parser already
+- **v0.2.0 (`codex/pqb-82c7cba` at `7bb0227`, the base of this record, tag `pqb-aws-sm86-v0.2.0`):** the kernel and request parser already
   accept 21. On 18 November this was qualified by:
   - CPU emulation against the independent reference (`round0-gap21` fixture, commit `3e35f63`);
   - the 21-byte case among the 14 native A10G cases run before each full unit

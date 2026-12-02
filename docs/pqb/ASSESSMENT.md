@@ -16,8 +16,8 @@ repository.
 Upstream's unmodified CUDA grinder at `e99da3d` was then built from source on 8 RTX 4090
 GPUs on RunPod. It passed upstream's exact known-answer self-test on every card and
 upstream's GPU tests on GPU 0 of each host. Its stage rates averaged 0.99× upstream's published
-4090 figures (reported aggregates; per-sample receipts survive for the 2-GPU host only), with about 5% spread
-between hosts. Three builds of identical source gave three different binary hashes. See the
+4090 figures (reported aggregates; per-sample receipts survive for the 2-GPU host only), with a 5–8%
+per-stage spread between hosts. Three builds of identical source gave three different binary hashes. See the
 [record](2026-12-02-runpod-upstream-verification.md). That run executed upstream's grinder,
 not this worker, and qualifies no artifact of ours.
 

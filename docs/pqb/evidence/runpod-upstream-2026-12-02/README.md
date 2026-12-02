@@ -48,3 +48,10 @@ problems. Per-file hashes are in [`gap-stress-inputs.SHA256SUMS`](gap-stress-inp
 Run it as `SRC21=… SRC20=… SRCCUR=… OUT=… python3 -I gap_stress.py <repository root>
 <extracted dir>`, from a checkout of this repository, with `coincurve==21.0.0` installed for the
 reference. The source names are files under `<extracted dir>/src`.
+
+`gap_stress.py` is kept as it ran, and it exits 0 whatever it finds; it prints `NOTE` lines for
+unexpected cases. [`check_gap_stress.py`](check_gap_stress.py) is the strict verdict: it exits 1
+unless every positive case is `ok` with a complete hit set, each refusal case exits 4 with `slots
+too close`, and the 20-byte control mismatches only on, and at least once on, four-boundary
+blocks. Both retained result files pass:
+`python3 -I check_gap_stress.py gap-stress-7bb0227.jsonl.gz gap-stress-6ad5b68-gap21.jsonl.gz`.
