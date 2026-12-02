@@ -1,0 +1,39 @@
+{
+ "files": [
+  {
+   "file": "runner-result.json",
+   "occurrences": 3,
+   "originalBytes": 12629,
+   "originalSha256": "88255579e4cc04899b48600d927a1433345505ceb6edc1fafba8ace8ef13dbd2",
+   "publishedBytes": 12134,
+   "publishedSha256": "95331a913a3124c9c7d9707565b6654001cfa5a0be0c70e12224d2e7266ad27e"
+  },
+  {
+   "file": "reassemble-real.json",
+   "occurrences": 1,
+   "originalBytes": 469,
+   "originalSha256": "30d034756a55ad46a229cb53d96b1a7f3dad6d291d53ef796dbc5ed7ed061284",
+   "publishedBytes": 304,
+   "publishedSha256": "c2f38341b9d6c657612c06a3242dd4026649666b6815af9c2a5299b7354a89b1"
+  },
+  {
+   "file": "reassemble-big.json",
+   "occurrences": 1,
+   "originalBytes": 401,
+   "originalSha256": "4b6ca9f2f96c4dfb66cef91cf262eaffbd2070ea7a40f05cb29cbab15c312841",
+   "publishedBytes": 236,
+   "publishedSha256": "1893c2b20adeac857b7d69766de6dd2ebc3021e1b169a44389cff580d89899ac"
+  }
+ ],
+ "format": "qsb-redaction-manifest-v1",
+ "originalsRetained": "operator machine, outside the repository (private captures directory)",
+ "reason": "local scratch paths (operator machine) replaced; no other byte changed",
+ "replacedStringBytes": 174,
+ "replacedStringSha256": "cdbd6d883b8bab6ea3e158aef41be85eb1cad8ce9387806544e7cdd48a20a670",
+ "replacement": "REHEARSAL",
+ "unchanged": [
+  "fetch-receipt.json",
+  "runner-fetched-before.json",
+  "runner-SHA256SUMS"
+ ]
+}

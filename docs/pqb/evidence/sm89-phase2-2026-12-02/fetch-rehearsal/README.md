@@ -23,6 +23,13 @@ Results:
   a 5 MB incompressible stand-in, 13 chunks (5,001,970 bytes) in about 1 s. Both reassembled
   byte-identical with `--archive-sha256` checked (`reassemble-real.json`, `reassemble-big.json`).
 
-Local scratch paths in the copied JSON are replaced with `REHEARSAL`; nothing else is changed.
+**Redaction.** `runner-result.json`, `reassemble-real.json` and `reassemble-big.json` had local
+scratch paths replaced with `REHEARSAL`; no other byte changed. So `runner-result.json` does not
+hash to the `result.json` entry in `runner-SHA256SUMS` (`88255579…`). `redaction-manifest.json`
+records, for each of the three, the original SHA-256 and size, the published SHA-256 and size, the
+number of replacements and the SHA-256 of the replaced string. The originals are kept on the
+operator's machine outside the repository; restoring the string in the published copy reproduces
+the original hash. `fetch-receipt.json`, `runner-fetched-before.json` and `runner-SHA256SUMS` are
+byte-identical to what the tools wrote.
 Not covered here: anything needing the GPU or the installed image, `exec-pod` round trips, image
 pull time.
