@@ -238,7 +238,8 @@ git rev-parse HEAD > $CAP/controller-commit.txt; shasum -a 256 $C >> $CAP/contro
 DEADLINE=$(( $(date +%s) + 90*60 ))  # fixed; never extended
 ID=sm89-p3-$(date -u +%Y%m%dT%H%M%SZ)
 python3 $C reserve --ledger $L --launch-id $ID --pod-name qsb-pqb-$ID \
-  --deadline $DEADLINE --budget-usd 5 --hourly-usd $HOURLY
+  --deadline $DEADLINE --budget-usd 5 --hourly-usd $HOURLY \
+  --image-ref ghcr.io/starknet-innovation/qsb-solver@sha256:745f28e0a189bdf0e326eb65c236f748a0dfe0b1e5b2d2c0e38713aad3e8ecad
 #   proof: exit 0, "reserved … in RunPod account …, deadline …, $X of $5"
 nohup caffeinate -i python3 $C watch --ledger $L --launch-id $ID > "$L/$ID.watch.log" 2>&1 &
 #   starting the watcher right after reserve is allowed (CONTROLLER.md): it deletes by exact name at the deadline
@@ -340,8 +341,10 @@ python3 -I ops/runpod-pqb-qualify/reassemble.py --out $CAP/result --archive-sha2
 
 Record the number of chunks and the wall time from step 1 to reassembly.
 
-Optional, after collection and before deletion: architecture-guard check on the pod (not part of
-the hashed result; see Gaps):
+The runner's environment step already runs the worker's own guard on the installed sm89 binding
+(`logs/architecture-guard.*`, `workerArchitectureGuard` in `result.json`). Optional, after
+collection and before deletion: the cross-direction check, that an sm86 binding is refused on
+this GPU (not part of the hashed result):
 
 ```json
 {"command": ["python3", "-I", "-c", "import sys;sys.path.insert(0,'/opt/qsb-pqb');import pqb_handler as h\ntry:\n h.require_architecture({'cudaArchitecture':'86'});print('sm86 ACCEPTED')\nexcept h.ArchitectureRefused as e:print('sm86 REFUSED:',e)\nprint('sm89 accepted:',h.require_architecture({'cudaArchitecture':'89'}))"], "timeoutSeconds": 25}
@@ -449,13 +452,16 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
 5. **`exec-pod` round-trip time is unmeasured.** The plan asks for a collection rehearsal "on a CPU
    pod or locally" with transfer time; locally only seconds of compute are measured. A CPU-pod
    rehearsal would be spend that authorization 4 (one RTX 4090) does not cover.
-6. **Architecture guard on the pod is not in the runner.** The pass criteria ask for the sm86
-   check against sm_89 "where feasible"; `run_in_pod.py` does not run it. §6 gives an optional
-   ad-hoc check whose output is outside `SHA256SUMS`.
-7. **The image digest is not verified in the pod.** `imageDigestMatchesGateIdentity` compares the
-   operator's `--image-ref` with `oci-identity.json`; nothing reads the digest the pod actually
-   pulled. What binds the bytes is `binding.json` equality with the installed files; the
-   `get-pod` image reference is retained as the provider-side record.
+6. **Architecture guard: closed for the shipped direction.** The runner's environment step runs
+   the installed worker's `pqb_handler.require_architecture` on its sm89 binding in a child
+   process and refuses unless it prints `89` (logs retained under `SHA256SUMS`). Still ad hoc:
+   the sm86-refused direction on this GPU (§6 optional check, outside `SHA256SUMS`).
+7. **Image binding: closed as far as the provider allows.** `reserve --image-ref` records the
+   digest reference; `attach` reads the pod's `image` from RunPod and fails (`IMAGE MISMATCH`,
+   exit 1, pod still attached for cleanup) unless it is exactly that reference. In the pod,
+   `--image-ref` must equal the gate `oci-identity.json` digest or the run fails. RunPod reports
+   the configured reference, not the pulled bytes; a by-digest pull is content-addressed, and
+   `binding.json` binds the installed files.
 8. **Start-time window.** With a 90-minute deadline the runner must start within about 19 minutes
    of reservation (§0). Image pull time on RunPod for this image is unmeasured.
 9. **Consumer replay command.** No command in this repository runs the qsb-app replay; it depends
@@ -463,9 +469,6 @@ component or whole-unit, cost (reservation estimate and balance delta) and clean
 
 ## Plan statements that differ from the tools
 
-- Plan Deviations table: "Digest recorded and verified in the pod". The runner records the digest
-  and compares the operator-supplied reference with `oci-identity.json`; it cannot verify the
-  pulled image's digest (Gap 7). The runner README's own table states it correctly.
 - Plan Phase 2 Retention lists "the controller commit". Two controllers exist: the in-pod runner
   (bound to A via `controllerSha256`) and the local deadline controller (`controllerSha256` in the
   ledger). Record both (§9).

@@ -48,7 +48,10 @@ IMAGE = 'ghcr.io/example/qsb-solver@sha256:' + 'cd' * 32
 
 NVIDIA_SMI = r'''
 import os,sys
-if sys.argv[1]=='-q':
+row=os.environ.get('FAKE_GPU_ROW','NVIDIA GeForce RTX 4090, GPU-0000, 570.86.15, 8.9, 3120 MHz, 450.00 W')
+if sys.argv[1]=='--query-gpu=compute_cap':          # the worker's own architecture guard
+    print(os.environ.get('FAKE_GUARD_CAP', row.split(',')[3].strip()))
+elif sys.argv[1]=='-q':
     print('==============NVSMI LOG==============\nProduct Name : NVIDIA GeForce RTX 4090\nVBIOS Version : 95.02.3C.00.01')
 else:
     print('name, uuid, driver_version, compute_cap, clocks.max.sm [MHz], power.limit [W]')
@@ -233,6 +236,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(steps['comparison']['details']['samples'], 18)
         env = steps['environment']['details']
         self.assertEqual((env['gpu']['compute_cap'], env['imageDigestMatchesGateIdentity']), ('8.9', True))
+        self.assertEqual(env['workerArchitectureGuard'], '89')
+        self.assertFalse((self.fx.worker / '__pycache__').exists())   # the guard writes no bytecode
         self.assertIn('VBIOS', (self.out / 'environment/nvidia-smi-q.txt').read_text())
         for name in ('gate', 'units', 'comparison'):
             self.assertTrue((self.out / 'logs' / (name + '.invocation.json')).is_file())
@@ -365,6 +370,27 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('not the expected RTX 4090, sm_89', steps['environment']['error'])
         self.assertIn('A10G', (self.out / 'environment/gpu.csv').read_text())   # GPU identity retained
+
+    def test_the_worker_architecture_guard_must_agree(self):
+        # nvidia-smi's identity row says 8.9, but the worker's own guard query sees an 8.6 device.
+        os.environ['FAKE_GUARD_CAP'] = '8.6'
+        try:
+            status = self.fx.runner(self.out).run()
+        finally:
+            del os.environ['FAKE_GUARD_CAP']
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertIn('worker architecture guard refused', steps['environment']['error'])
+        self.assertIn('binary is sm_89', steps['environment']['error'])
+        self.assertIn('gate', result['notRun'])
+
+    def test_an_image_ref_that_is_not_the_gate_identity_is_refused(self):
+        other = IMAGE.split('@')[0] + '@sha256:' + 'ee' * 32
+        status = self.fx.runner(self.out, image_ref=other).run()
+        result, steps = self.receipt(status)
+        self.assertEqual(status, 1)
+        self.assertIn('differs from the gate oci-identity.json', steps['environment']['error'])
+        self.assertFalse((self.out / 'logs/architecture-guard.invocation.json').exists())
 
     def test_the_comparison_script_must_take_the_baseline_and_architecture_explicitly(self):
         # The committed compare_ranked.py takes both from the caller, so it passes the preflight.

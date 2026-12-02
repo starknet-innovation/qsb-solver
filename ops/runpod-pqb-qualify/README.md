@@ -39,7 +39,9 @@ Stops at the first failure. The image under test is installed at `/opt/qsb-pqb` 
    query, the installed `binding.json`/`build-receipt.json`, every worker file hash and the baseline
    hash. Requires exactly one GPU whose compute capability and name match `--cuda-arch`
    (`89` = RTX 4090, `86` = A10G), binary/binding/receipt agreement, the gate binding equal to
-   the installed one, the baseline SHA-256 and the 14-case `expected.json`. It also refuses a `compare_ranked.py` that would fail late (different
+   the installed one, `--image-ref` equal to the gate `oci-identity.json` digest, the worker's own
+   architecture guard (`pqb_handler.require_architecture` on the installed binding, run as a child)
+   accepting this GPU, the baseline SHA-256 and the 14-case `expected.json`. It also refuses a `compare_ranked.py` that would fail late (different
    `BASELINE_SHA`, or an A10G device check on sm89).
 2. **gate**: `gate/run_measure.py BUNDLE gate/result.json --correctness-only`, with the 120 s runner
    budget and 180 s outer bound of `host-pqb-measure.sh`'s correctness profile. All 14 cases must

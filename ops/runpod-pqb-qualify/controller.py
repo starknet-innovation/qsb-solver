@@ -65,6 +65,7 @@ def settled(entry):
 LAUNCH_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 POD_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 POD_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+IMAGE_REF = re.compile(r'^[^@\s]+@sha256:[0-9a-f]{64}$')
 SECRET_KEY = re.compile(r'key|token|secret|password|passwd|auth|credential', re.I)
 BODY_LIMIT = 16384
 LIST_PAGE_LIMIT = 50
@@ -178,6 +179,11 @@ class RunPodAPI:
 
     def pod_name(self, pod_id):
         """(name, evidence) of a pod that exists; raises on 404 or any other failure."""
+        pod, record = self.pod_record(pod_id)
+        return pod['name'], record
+
+    def pod_record(self, pod_id):
+        """(pod body, evidence) of a pod that exists, with a string `name`; raises otherwise."""
         path = '/pods/' + urllib.parse.quote(pod_id, safe='')
         status, body = self.request('GET', path)
         record = self.evidence('GET', path, status, body)
@@ -185,10 +191,12 @@ class RunPodAPI:
             raise _failed(Transient if status == 429 or status >= 500 else Hard,
                           f'GET {path}: HTTP {status}', record)
         try:
-            name = json.loads(body)['name']
+            pod = json.loads(body)
+            if not isinstance(pod, dict) or not isinstance(pod['name'], str):
+                raise TypeError
         except (ValueError, KeyError, TypeError):
             raise _failed(Hard, f'GET {path}: malformed body', record) from None
-        return name, record
+        return pod, record
 
     def account_id(self):
         """The id of the account the key belongs to (GET /account; docs.runpod.io
@@ -430,8 +438,10 @@ class Controller:
 
     # -- reserve / attach / unknown
 
-    def reserve(self, launch_id, pod_name, deadline, budget, hourly):
+    def reserve(self, launch_id, pod_name, deadline, budget, hourly, image_ref):
         now = self.clock()
+        if not IMAGE_REF.match(image_ref or ''):
+            raise Refused('image reference must be by digest: ' + IMAGE_REF.pattern)
         if not POD_NAME.match(pod_name or ''):
             raise Refused('pod name must match ' + POD_NAME.pattern)
         if not (hourly > 0 and budget > 0):
@@ -464,7 +474,7 @@ class Controller:
                 raise Refused(f'reservation ${reserved:.4f} plus ${held:.4f} already held by this ledger '
                               f'exceeds the ${budget} cap')
             entry = {
-                'schema': SCHEMA, 'launchId': launch_id, 'podName': pod_name,
+                'schema': SCHEMA, 'launchId': launch_id, 'podName': pod_name, 'imageRef': image_ref,
                 'deadline': deadline, 'deadlineIso': iso(deadline),
                 'budgetUsd': budget, 'hourlyUsd': hourly, 'reservedUsd': round(reserved, 6),
                 'reservedAt': now, 'state': 'reserved', 'podId': None, 'discoveredPodIds': [],
@@ -488,7 +498,8 @@ class Controller:
             raise Refused('this API key is not the one the launch was reserved with')
         try:
             account = self.api.account_id()
-            name, evidence = self.api.pod_name(pod_id)
+            pod, evidence = self.api.pod_record(pod_id)
+            name = pod['name']
         except (Transient, Hard) as error:
             raise Refused(f'cannot confirm pod {pod_id} at RunPod: {self.api.scrub(error)}; nothing '
                           f'attached. A pod named {entry["podName"]} is still found by name during cleanup') from None
@@ -497,6 +508,11 @@ class Controller:
         if name != entry['podName']:
             raise Refused(f'pod {pod_id} is named {name!r}, not the reserved {entry["podName"]!r}; '
                           'nothing attached (check the id)')
+        # RunPod reports the image reference the pod was created with (`image`), not the bytes it
+        # pulled. A reference by digest is content-addressed, so equality binds the pod to the
+        # reserved image; a mismatch still attaches (cleanup must target the pod) but fails.
+        image = pod.get('image')
+        image_ok = image == entry['imageRef']
         now = self.clock()
         with self.ledger.lock():
             entry = self.ledger.load(launch_id)
@@ -505,9 +521,16 @@ class Controller:
             if entry['state'] not in ('reserved', 'unknown', 'absent'):
                 raise Refused(f'launch {launch_id} is {entry["state"]}; cannot attach')
             previous = entry['state']
-            entry.update(podId=pod_id, state='launched', attachedAt=now)
-            event(entry, now, 'attach', podId=pod_id, previousState=previous, verifiedPod=evidence)
+            entry.update(podId=pod_id, state='launched', attachedAt=now, podImage=image,
+                         podImageMatchesReserve=image_ok)
+            event(entry, now, 'attach', podId=pod_id, previousState=previous, verifiedPod=evidence,
+                  podImage=image, podImageMatchesReserve=image_ok)
             self.ledger.save(entry)
+        if not image_ok:
+            self.warn(f'IMAGE MISMATCH: pod {pod_id} reports image {image!r}, not the reserved '
+                      f'{entry["imageRef"]}. It is attached so cleanup deletes it: run delete now and do not '
+                      'run anything in it.')
+            return 1
         if now >= entry['deadline']:
             self.warn(f'WARNING: attached after the deadline {iso(entry["deadline"])}; delete it now')
         self.say(f'attached {launch_id} to pod {pod_id}; start the watcher now (see CONTROLLER.md)')
@@ -737,6 +760,7 @@ def parser():
     s.add_argument('--deadline', required=True, type=int, help='absolute UNIX epoch seconds')
     s.add_argument('--budget-usd', required=True, type=float, help='campaign cap for this ledger')
     s.add_argument('--hourly-usd', required=True, type=float)
+    s.add_argument('--image-ref', required=True, help='the image the pod is created with, REGISTRY/NAME@sha256:HEX')
     s = add('attach', 'record the pod id the create call returned')
     s.add_argument('--launch-id', required=True)
     s.add_argument('--pod-id', required=True)
@@ -770,7 +794,8 @@ def main(argv=None, http=None, base=None, env=None, clock=time.time, sleep=time.
         if args.command in ('reserve', 'attach', 'watch', 'delete', 'reconcile'):
             api._key()  # fail before blocking for hours, not at the deadline
         if args.command == 'reserve':
-            return control.reserve(args.launch_id, args.pod_name, args.deadline, args.budget_usd, args.hourly_usd)
+            return control.reserve(args.launch_id, args.pod_name, args.deadline, args.budget_usd, args.hourly_usd,
+                                   args.image_ref)
         if args.command == 'attach':
             return control.attach(args.launch_id, args.pod_id)
         if args.command == 'unknown':

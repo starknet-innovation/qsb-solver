@@ -44,6 +44,15 @@ FORMAT = 'qsb-pqb-runpod-qualification-v1'
 STEPS = ('environment', 'gate', 'units', 'comparison', 'reverify')
 WORKER = Path('/opt/qsb-pqb')               # qualify_image.py and compare_ranked.py import from here
 GATE_CASES = 14                              # research/pqb-ranked/measure/expected.json, incl. round0-gap21
+ARCHITECTURE_GUARD_SECONDS = 60
+# Imports the installed worker's pqb_handler (argv[1] is the worker directory) and calls its guard on
+# the installed binding.json, exactly as the worker does before any work.
+ARCHITECTURE_GUARD = (
+    'import json, sys\n'
+    'sys.path.insert(0, sys.argv[1])\n'
+    'import pqb_handler\n'
+    'with open(sys.argv[1] + "/binding.json") as f:\n'
+    '    print(pqb_handler.require_architecture(json.load(f)))\n')
 NATIVE_DEVICES = {'86': 'A10G', '89': 'RTX 4090'}   # mirrors run_full_unit.NATIVE_DEVICES
 
 # Margins from the AWS host wrappers. All are measured against the fixed deadline minus the
@@ -89,8 +98,10 @@ DEVIATIONS = [
                     'the committed plan lists for --source-commit; the fetch receipt is recorded'),
     dict(aws='Image loaded from an attested OCI archive copied to the host',
          runpod='Image pulled by the pod from a registry by digest',
-         mitigation='Digest recorded and compared with the gate oci-identity.json; binding.json hashes '
-                    'verified against the installed files'),
+         mitigation='Pod created by digest; the controller records the image RunPod reports and fails attach '
+                    'unless it equals the reserved digest. In the pod: --image-ref must equal the gate '
+                    'oci-identity.json digest, and binding.json hashes are verified against the installed '
+                    'files. The pulled bytes themselves are not observable from inside the pod'),
     dict(aws='Results collected through the committed AWS controller',
          runpod='Results exported as hashed chunks over exec-pod', mitigation='export_chunks.py/reassemble.py '
                 'verify every chunk, the archive and SHA256SUMS'),
@@ -243,6 +254,23 @@ class Runner:
             except subprocess.TimeoutExpired:
                 continue
 
+    def architecture_guard(self):
+        """Run the installed worker's own architecture guard (pqb_handler.require_architecture) in a
+        child process, as the worker would before any work. It must print exactly --cuda-arch."""
+        smi = Path(self.nvidia_smi)
+        extra = {}
+        if smi.is_absolute():               # tests: put the stand-in first, where the worker looks
+            extra['PATH'] = str(smi.parent) + os.pathsep + os.environ.get('PATH', os.defpath)
+        record = self.execute('architecture-guard', [self.python, '-I', '-B', '-c', ARCHITECTURE_GUARD, self.worker],
+                              timeout=ARCHITECTURE_GUARD_SECONDS, env=self.child_env(extra))
+        logs = self.out / 'logs'
+        stdout = (logs / 'architecture-guard.stdout.log').read_text(errors='replace').strip()
+        stderr = (logs / 'architecture-guard.stderr.log').read_text(errors='replace').strip()
+        if record['exitCode'] != 0 or stdout != self.cuda_arch:
+            raise StepFailed('the worker architecture guard refused (exit %s): %s'
+                             % (record['exitCode'], (stderr.splitlines() or [stdout])[-1][:300]))
+        return stdout
+
     def query(self, args):
         try:
             done = subprocess.run([self.nvidia_smi] + args, capture_output=True, text=True, timeout=60)
@@ -378,6 +406,10 @@ class Runner:
                      imageDigestMatchesGateIdentity=oci.get('imageDigest') == digest,
                      candidateSha256=grind, baselineSha256=baseline)
         write_json(env / 'binaries.json', image)
+        if not image['imageDigestMatchesGateIdentity']:
+            raise StepFailed('--image-ref digest %s differs from the gate oci-identity.json %s'
+                             % (digest, oci.get('imageDigest')))
+        guard = self.architecture_guard()
         expected = json.loads((self.gate / 'expected.json').read_text())
         labels = [c['label'] for c in expected['cases']]
         if len(labels) != GATE_CASES or len(set(labels)) != GATE_CASES or 'round0-gap21' not in labels:
@@ -387,7 +419,8 @@ class Runner:
         if problems:
             raise StepFailed('; '.join(problems))
         return dict(gpu=dict(zip(fields.split(','), gpu)), candidateSha256=grind, baselineSha256=baseline,
-                    imageDigestMatchesGateIdentity=image['imageDigestMatchesGateIdentity'])
+                    imageDigestMatchesGateIdentity=image['imageDigestMatchesGateIdentity'],
+                    workerArchitectureGuard=guard)
 
     def step_gate(self):
         self.require_time(GATE_OUTER_SECONDS + UNITS_MIN_REMAINING + COMPARE_MIN_REMAINING, 'the gate')

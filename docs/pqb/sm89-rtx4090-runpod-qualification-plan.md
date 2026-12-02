@@ -236,7 +236,7 @@ latency or cost on any transport.
 |---|---|---|
 | `--network none` during compute | Pod has network | Network is used only for the hash-checked input fetch; record it; no credentials in the pod |
 | Read-only root, dropped capabilities | Writable container root | Hash-verify the binary and inputs immediately before and after the run |
-| Image pulled from an OCI archive copied to the host | Image pulled from GHCR by digest | Digest recorded and verified in the pod |
+| Image pulled from an OCI archive copied to the host | Image pulled from GHCR by digest | The controller fails `attach` unless the pod's reported image is the reserved digest reference; the runner fails unless `--image-ref` is the gate `oci-identity.json` digest; `binding.json` hashes the installed files. The pulled bytes are not observable from inside the pod |
 | Results via the committed AWS controller | Chunked `exec-pod` transfer | Rehearsed and SHA-256 verified |
 | AWS controller terminates the instance at the deadline | Local deadline controller deletes the pod | Ledger before launch; verified deletion; `reconcile` before other work |
 | Host is a dedicated EC2 instance | Shared provider host | Record GPU UUID, clocks and power limit; report host identity |
