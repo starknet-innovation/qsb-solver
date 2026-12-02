@@ -1,0 +1,107 @@
+{
+ "files": [
+  {
+   "path": "inputs/baseline/grind",
+   "repoPath": "ops/runpod-pqb-qualify/runs/2026-12-02-sm89/baseline/grind",
+   "sha256": "c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07"
+  },
+  {
+   "path": "inputs/comparison/compare_ranked.py",
+   "repoPath": "research/pqb-ranked/measure/compare_ranked.py",
+   "sha256": "4a0ccd0624a492df4c296f6a2f9f092b0cf5f776d19c1730817696ac92479c91"
+  },
+  {
+   "path": "inputs/gate/SHA256SUMS",
+   "repoPath": "ops/runpod-pqb-qualify/runs/2026-12-02-sm89/gate-SHA256SUMS",
+   "sha256": "1d698acc539ca41929dfc7a68cde37a71fa26eb33bc692e360c6d8c40198495f"
+  },
+  {
+   "path": "inputs/gate/binding.json",
+   "repoPath": "ops/runpod-pqb-qualify/runs/2026-12-02-sm89/binding.json",
+   "sha256": "1edbbac9d62180cef08eaf15355d081351d0416d14e2db27fb51760f5b292d0c"
+  },
+  {
+   "path": "inputs/gate/contract.json",
+   "repoPath": "contracts/pqb-ranked-v2.json",
+   "sha256": "eaae48fd867e9783c247e6bb9f33ba24011298d354d0a7d93e5f65904ce8ffb1"
+  },
+  {
+   "path": "inputs/gate/expected.json",
+   "repoPath": "research/pqb-ranked/measure/expected.json",
+   "sha256": "99e6a802948d4e4176907ac998626b3553f674e1f8c4a8582d27c32f0754e1fa"
+  },
+  {
+   "path": "inputs/gate/fixtures/pin-planted.txt",
+   "repoPath": "research/pqb-ranked/tests/fixtures/pin-planted.txt",
+   "sha256": "7bc1b25ba9487bb19948e591d2c2a89e79d9a2a43ee21fa2fda067185a1a3e55"
+  },
+  {
+   "path": "inputs/gate/fixtures/pin.txt",
+   "repoPath": "research/pqb-ranked/tests/fixtures/pin.txt",
+   "sha256": "62bf3055289f66dd4cbc3aa570860ef4ea617705e115c71e5f538a96a270060f"
+  },
+  {
+   "path": "inputs/gate/fixtures/round0-gap21.txt",
+   "repoPath": "research/pqb-ranked/tests/fixtures/round0-gap21.txt",
+   "sha256": "1a8e122f47a987a290026d7a7489e2f7a6ea1b93ffebfc6cc9e38f4e2dc2707d"
+  },
+  {
+   "path": "inputs/gate/fixtures/round0.txt",
+   "repoPath": "research/pqb-ranked/tests/fixtures/round0.txt",
+   "sha256": "ab5083b9261a0f86b7720f35684b1dfd037d2c73e4ead6e400a3355091a21546"
+  },
+  {
+   "path": "inputs/gate/fixtures/round1.txt",
+   "repoPath": "research/pqb-ranked/tests/fixtures/round1.txt",
+   "sha256": "b7534374a89b1ac2933149cf1dea157155d2cea27e2d6d86923af75ecc1de34c"
+  },
+  {
+   "path": "inputs/gate/oci-identity.json",
+   "repoPath": "ops/runpod-pqb-qualify/runs/2026-12-02-sm89/oci-identity.json",
+   "sha256": "7fc6d23a77d5c29d4f449562bbe8320f44d4a5e70e56349471497ea6f4dddf2a"
+  },
+  {
+   "path": "inputs/gate/qualify_all.py",
+   "repoPath": "research/pqb-ranked/measure/qualify_all.py",
+   "sha256": "351c23db2ba7616cd9a0286080565c1debb1fe4c13bc050ce6554b6ec86dcfbc"
+  },
+  {
+   "path": "inputs/gate/qualify_image.py",
+   "repoPath": "research/pqb-ranked/measure/qualify_image.py",
+   "sha256": "b3646bed8e8279a479a90824232cec5be568146dffe47b85e2dbb0ef495c1a7b"
+  },
+  {
+   "path": "inputs/gate/reference.py",
+   "repoPath": "research/pqb-ranked/tests/reference.py",
+   "sha256": "2cec73efb7c250755a74b9fae670a42a4bd9505ebcc1f26e0eb7d416f430185f"
+  },
+  {
+   "path": "inputs/gate/run_full_unit.py",
+   "repoPath": "research/pqb-ranked/measure/run_full_unit.py",
+   "sha256": "3a31124b45a467ed494bcce7ad1968261d47258be12a9ff37b2b46395bbdd949"
+  },
+  {
+   "path": "inputs/gate/run_measure.py",
+   "repoPath": "research/pqb-ranked/measure/run_measure.py",
+   "sha256": "e243614b3ec20c4ad9545a37b3536a762f34d8273ce2025f1fb33672afa01af3"
+  },
+  {
+   "path": "tools/export_chunks.py",
+   "repoPath": "ops/runpod-pqb-qualify/export_chunks.py",
+   "sha256": "27c48c92d2d4a39524b9132a72982dcd64b6ae43bb723b0cee6007cd5313c38d"
+  },
+  {
+   "path": "tools/fetch_inputs.py",
+   "repoPath": "ops/runpod-pqb-qualify/fetch_inputs.py",
+   "sha256": "daab2671aee92630bd4c20b7f00cc7ef3f331604d9a69cbaa056318f692fbea2"
+  },
+  {
+   "path": "tools/run_in_pod.py",
+   "repoPath": "ops/runpod-pqb-qualify/run_in_pod.py",
+   "sha256": "8bf62615768c1b43052d40cd58770b78825e9057787ee4f41c11dbd10bac463b"
+  }
+ ],
+ "format": "qsb-pqb-runpod-fetch-plan-v1",
+ "repository": "starknet-innovation/qsb-solver",
+ "sourceCommit": "3d053a493e4b545fbdef074ead2fa880ea5efa18"
+}
