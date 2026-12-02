@@ -29,6 +29,28 @@ class FakeRunPod:
         self.sticky_get_200 = set()
         self.account = 'acct-launch'
         self.on_list = None             # called before answering a listing (to simulate races)
+        self.queued = {}                # queued creates by id
+        self.cancel_ignored = set()     # queued ids whose cancel answers 204 but changes nothing
+
+    def queued_call(self, method, parsed):
+        kind = 'qlist' if parsed.path == '/queued-pods' else 'queued'
+        queue = self.script.get((method, kind))
+        if queue:
+            override = queue.pop(0)
+            if isinstance(override, tuple):
+                return override
+            if isinstance(override, int):
+                return override, json.dumps({'error': 'scripted'})
+        if kind == 'qlist':
+            return 200, json.dumps({'queuedPods': [self.queued[i] for i in sorted(self.queued)],
+                                    'pagination': {'nextCursor': None, 'hasNextPage': False}})
+        queued_id = urllib.parse.unquote(parsed.path.rsplit('/', 1)[1])
+        assert method == 'DELETE'
+        if queued_id not in self.queued:
+            return 404, json.dumps({'error': 'not found'})
+        if self.queued[queued_id]['status'] == 'QUEUED' and queued_id not in self.cancel_ignored:
+            self.queued[queued_id]['status'] = 'CANCELLED'
+        return 204, ''
 
     def __call__(self, method, url, headers):
         assert url.startswith(BASE), url
@@ -37,6 +59,8 @@ class FakeRunPod:
         self.calls.append((method, parsed.path))
         if parsed.path == '/account':
             return 200, json.dumps({'id': self.account, 'email': 'someone@example.invalid'})
+        if parsed.path == '/queued-pods' or parsed.path.startswith('/queued-pods/'):
+            return self.queued_call(method, parsed)
         kind = 'list' if parsed.path == '/pods' else 'pod'
         if kind == 'list' and self.on_list:
             hook, self.on_list = self.on_list, None
@@ -119,7 +143,9 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(entry['state'], 'reserved')
         self.assertAlmostEqual(entry['reservedUsd'], 0.89 * 1.5)
         # Only the account identity and the name check: no pod is touched.
-        self.assertEqual([c for c in self.api.calls if c[1] != '/pods'], [('GET', '/account')])
+        self.assertEqual([c for c in self.api.calls if c[1] not in ('/pods', '/queued-pods')],
+                         [('GET', '/account')])
+        self.assertEqual({m for m, p in self.api.calls if p == '/queued-pods'}, {'GET'})
         self.assertEqual({m for m, p in self.api.calls if p == '/pods'}, {'GET'})
         self.assertEqual(self.entry()['keyFingerprint'], ctl.key_fingerprint(KEY))
         self.assertNotIn(KEY, json.dumps(self.entry()))
@@ -519,6 +545,100 @@ class ControllerTest(unittest.TestCase):
                                 out=self.out, err=self.err)
                 self.assertEqual(code, 1)
                 self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+
+    # -- fifth Codex review: record validation, superseded results, queued creates
+
+    def delete_once(self):
+        return ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1', '--max-attempts', '1'],
+                        http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
+                        sleep=self.clock.sleep, out=self.out, err=self.err)
+
+    def test_malformed_pod_records_are_a_hard_failure(self):
+        self.launch()
+        for record in ('pod1', None, {'name': 'qsb-pqb-l1'}, {'id': '', 'name': 'x'}, {'id': 7, 'name': 'x'},
+                       {'id': 'podx'}, {'id': 'podx', 'name': None}):
+            with self.subTest(record=record):
+                self.api.script[('GET', 'list')] = [
+                    (200, json.dumps({'pods': [record], 'pagination': {'hasNextPage': False}}))]
+                self.assertEqual(self.delete_once(), 1)
+                self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+                self.assertIn('malformed', self.entry()['cleanup']['errors'][-1]['error'])
+        self.assertIn('pod1', self.api.pods)      # nothing was deleted on a malformed listing
+
+    def test_a_newer_settled_result_is_not_overwritten(self):
+        self.launch()
+
+        def concurrent_cleanup():
+            # Another process deletes and verifies while this pass is still calling the API; this
+            # pass then fails every GET.
+            self.assertEqual(ctl.main(['delete', '--ledger', str(self.ledger), '--launch-id', 'l1'],
+                                      http=self.api, base=BASE, env={ctl.API_KEY_ENV: KEY}, clock=self.clock,
+                                      sleep=self.clock.sleep, out=io.StringIO(), err=io.StringIO()), 0)
+            self.api.script[('GET', 'pod')] = [500] * 5
+        self.api.on_list = concurrent_cleanup
+        self.assertEqual(self.run_cli('reconcile', '--max-attempts', '1'), 0)
+        entry = self.entry()
+        self.assertEqual(entry['state'], 'deleted')
+        self.assertEqual(entry['cleanup']['reason'], 'operator-delete')
+        self.assertTrue(entry['cleanup']['verified'])
+        self.assertEqual([c['reason'] for c in entry['cleanupHistory']], ['operator-delete', 'reconcile'])
+        self.assertFalse(entry['cleanupHistory'][-1]['verified'])
+        self.assertIn('cleanup-superseded', [e['action'] for e in entry['events']])
+
+    def test_queued_create_with_the_name_is_cancelled(self):
+        self.assertEqual(self.reserve(), 0)
+        self.api.queued['q1'] = {'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'QUEUED', 'podId': None}
+        self.api.queued['q2'] = {'id': 'q2', 'name': 'someone-else', 'status': 'QUEUED', 'podId': None}
+        self.clock.now = T0 + 91 * 60
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertEqual(self.api.queued['q1']['status'], 'CANCELLED')
+        self.assertEqual(self.api.queued['q2']['status'], 'QUEUED')      # never touched
+        self.assertNotIn(('DELETE', '/queued-pods/q2'), self.api.calls)
+        last = self.entry()['cleanup']['lastAttempt']
+        self.assertEqual([c['path'] for c in last['queuedCancels']], ['/queued-pods/q1'])
+        self.assertEqual(last['remainingQueued'], [])
+
+    def test_a_queued_create_still_queued_is_unverified(self):
+        self.assertEqual(self.reserve(), 0)
+        self.api.queued['q1'] = {'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'QUEUED', 'podId': None}
+        self.api.cancel_ignored.add('q1')
+        self.clock.now = T0 + 91 * 60
+        self.assertEqual(self.run_cli('reconcile', '--max-attempts', '2'), 1)
+        self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+        self.assertEqual(self.entry()['cleanup']['lastAttempt']['remainingQueued'], ['q1'])
+
+    def test_a_deployed_queued_create_names_a_pod_to_delete(self):
+        self.assertEqual(self.reserve(), 0)
+        # The pod it made carries another name, so only the queued record ties it to the launch.
+        self.api.pods['podq'] = {'id': 'podq', 'name': 'renamed', 'status': 'RUNNING'}
+        self.api.queued['q1'] = {'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'DEPLOYED', 'podId': 'podq'}
+        self.clock.now = T0 + 91 * 60
+        self.assertEqual(self.run_cli('reconcile'), 0)
+        self.assertNotIn('podq', self.api.pods)
+        self.assertEqual(self.entry()['state'], 'deleted')
+        self.assertEqual(self.entry()['discoveredPodIds'], ['podq'])
+        self.assertIn('other1', self.api.pods)
+
+    def test_malformed_queued_records_are_a_hard_failure(self):
+        self.launch()
+        for record in ({'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'MAYBE'},
+                       {'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'DEPLOYED', 'podId': None},
+                       {'id': 'q1', 'status': 'QUEUED'}, 'q1'):
+            with self.subTest(record=record):
+                self.api.script[('GET', 'qlist')] = [
+                    (200, json.dumps({'queuedPods': [record], 'pagination': {'hasNextPage': False}}))]
+                self.assertEqual(self.delete_once(), 1)
+                self.assertEqual(self.entry()['state'], 'cleanup-unverified')
+        self.api.script[('GET', 'qlist')] = [404]
+        self.assertEqual(self.delete_once(), 1)
+        self.assertIn('pod1', self.api.pods)
+
+    def test_reserve_refuses_a_name_already_queued(self):
+        self.api.queued['q1'] = {'id': 'q1', 'name': 'qsb-pqb-l1', 'status': 'EXPIRED', 'podId': None}
+        self.assertEqual(self.reserve(), 2)
+        self.assertIn('queued:q1', self.err.getvalue())
+        self.assertFalse((self.ledger / 'l1.json').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

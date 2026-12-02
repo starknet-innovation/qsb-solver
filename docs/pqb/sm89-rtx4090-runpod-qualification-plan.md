@@ -144,7 +144,8 @@ hardware is allocated.
   hourly price over the deadline exceeds the cap. Right after the create, `attach` records the
   pod id, and `watch` runs locally in the background: at the deadline it deletes the pod and
   verifies the deletion. An uncertain create is marked `unknown` and stays counted until
-  `reconcile` finds it by its exact name. The controller acts only on pods in its ledger.
+  `reconcile` finds it by its exact name, as a pod or as a queued create (cancelled if still
+  queued). The controller acts only on pods in its ledger.
   Limits, accepted explicitly before launch:
   - It needs a `RUNPOD_API_KEY` in the local environment (the MCP sign-in is not usable by a
     background process). The key stays local and never enters the pod, the ledger or a log.

@@ -34,6 +34,12 @@ from pathlib import Path
 # GET /v2/pods/{id}: 200 pod, 404 not found. GET /v2/pods: {"pods": [...], "pagination":
 #   {"nextCursor", "hasNextPage"}}, query cursor/limit (1-1000, default 1000); there is no name
 #   filter, so the controller lists every page and matches names exactly itself.
+# Queued creates (checked the same day, api-reference-v2 queued pods):
+#   GET    /v2/queued-pods        {"queuedPods": [...], "pagination": {...}}, limit 1-100, every
+#                                 status listed (QUEUED, DEPLOYED, FAILED, EXPIRED, CANCELLED);
+#                                 a DEPLOYED item names the pod it created in `podId`.
+#   DELETE /v2/queued-pods/{id}   cancel: it is never deployed; 204 even if already resolved. A pod
+#                                 it already created is untouched (deleted as a pod instead).
 # Tests replace API_BASE and the HTTP function; nothing in the tests reaches the network.
 API_BASE = 'https://api.runpod.io/v2'
 API_KEY_ENV = 'RUNPOD_API_KEY'
@@ -44,6 +50,7 @@ OPEN_STATES = {'reserved', 'launched', 'unknown', 'cleanup-unverified'}
 RESOLVED_STATES = {'deleted', 'absent'}
 PENDING = 3                     # exit status: absent before the deadline, recheck required
 RESOLVE_RESTARTS = 3
+QUEUED_STATUSES = {'QUEUED', 'DEPLOYED', 'FAILED', 'EXPIRED', 'CANCELLED'}
 
 
 def settled(entry):
@@ -199,37 +206,69 @@ class RunPodAPI:
             raise Hard('GET /account: malformed body') from None
         return account
 
-    def list_pods(self, pages=None):
-        """Every pod on every page, or raise: an incomplete listing never counts as clean. Each
-        page's evidence is appended to `pages` as it arrives, so it survives a later failure."""
-        pods, cursor = [], None
-        pages = [] if pages is None else pages
+    def _list_all(self, resource, key, limit, pages, item):
+        """Every item on every page of a paginated listing, or raise: an incomplete or malformed
+        listing never counts as clean. Each page's evidence is appended to `pages` as it arrives,
+        so it survives a later failure. `item` turns one raw record into the kept fields, or
+        raises TypeError for a record that cannot be trusted."""
+        items, cursor = [], None
         for _ in range(LIST_PAGE_LIMIT):
-            path = '/pods?limit=1000' + ('&cursor=' + urllib.parse.quote(cursor, safe='') if cursor else '')
+            path = f'/{resource}?limit={limit}' + ('&cursor=' + urllib.parse.quote(cursor, safe='') if cursor else '')
             status, body = self.request('GET', path)
             pages.append(self.evidence('GET', path, status, body))
             if status == 429 or status >= 500:
-                raise Transient(f'GET /pods: HTTP {status}')
+                raise Transient(f'GET /{resource}: HTTP {status}')
             if status != 200:
-                raise Hard(f'GET /pods: HTTP {status}')
+                raise Hard(f'GET /{resource}: HTTP {status}')
             try:
                 document = json.loads(body)
-                page = document['pods']
+                page = document[key]
                 pagination = document['pagination']
                 # RunPod always returns pagination; without it a page cannot be known to be the last.
                 if (not isinstance(page, list) or not isinstance(pagination, dict)
                         or not isinstance(pagination.get('hasNextPage'), bool)):
                     raise TypeError
+                # A record without a usable id and name could be this launch's pod: never skip it.
+                items.extend(item(record) for record in page)
             except (ValueError, KeyError, TypeError):
-                raise Hard('GET /pods: malformed body') from None
-            pods.extend({'id': p.get('id'), 'name': p.get('name'), 'status': p.get('status')}
-                        for p in page if isinstance(p, dict))
+                raise Hard(f'GET /{resource}: malformed body') from None
             if not pagination.get('hasNextPage'):
-                return pods
+                return items
             cursor = pagination.get('nextCursor')
             if not isinstance(cursor, str) or not cursor:
-                raise Hard('GET /pods: hasNextPage without a non-empty string nextCursor')
-        raise Transient(f'GET /pods: more than {LIST_PAGE_LIMIT} pages')
+                raise Hard(f'GET /{resource}: hasNextPage without a non-empty string nextCursor')
+        raise Transient(f'GET /{resource}: more than {LIST_PAGE_LIMIT} pages')
+
+    def list_pods(self, pages=None):
+        def item(p):
+            if not isinstance(p, dict) or not _nonempty(p.get('id')) or not isinstance(p.get('name'), str):
+                raise TypeError
+            return {'id': p['id'], 'name': p['name'], 'status': p.get('status')}
+        return self._list_all('pods', 'pods', 1000, [] if pages is None else pages, item)
+
+    def list_queued_pods(self, pages=None):
+        """Every queued create, whatever its status: QUEUED ones may still become a pod."""
+        def item(q):
+            if (not isinstance(q, dict) or not _nonempty(q.get('id')) or not isinstance(q.get('name'), str)
+                    or q.get('status') not in QUEUED_STATUSES
+                    or not (q.get('podId') is None or _nonempty(q.get('podId')))
+                    or (q['status'] == 'DEPLOYED' and q.get('podId') is None)):
+                raise TypeError
+            return {'id': q['id'], 'name': q['name'], 'status': q['status'], 'podId': q.get('podId')}
+        return self._list_all('queued-pods', 'queuedPods', 100, [] if pages is None else pages, item)
+
+    def cancel_queued_pod(self, queued_id):
+        path = '/queued-pods/' + urllib.parse.quote(queued_id, safe='')
+        status, body = self.request('DELETE', path)
+        record = self.evidence('DELETE', path, status, body)
+        if status in (200, 202, 204, 404):
+            return record
+        raise _failed(Transient if status == 429 or status >= 500 else Hard,
+                      f'DELETE {path}: HTTP {status}', record)
+
+
+def _nonempty(value):
+    return isinstance(value, str) and bool(value)
 
 
 def _redact(value):
@@ -406,10 +445,12 @@ class Controller:
             account = self.api.account_id()
             # A pod already carrying this name predates the launch: name matching would delete it.
             existing = sorted(p['id'] for p in self.api.list_pods() if p['name'] == pod_name)
+            # So does a queued create with this name, whatever its status.
+            existing += sorted('queued:' + q['id'] for q in self.api.list_queued_pods() if q['name'] == pod_name)
         except (Transient, Hard) as error:
             raise Refused(f'cannot read the RunPod account or pods for this key: {self.api.scrub(error)}') from None
         if existing:
-            raise Refused(f'RunPod already has pod(s) {existing} named {pod_name}; choose a new name')
+            raise Refused(f'RunPod already has pod(s) or queued pod(s) {existing} named {pod_name}; choose a new name')
         with self.ledger.lock():
             others = self.ledger.entries()
             for other in others:
@@ -491,8 +532,9 @@ class Controller:
         """One pass. Returns verified; raises Transient or Hard. `record` is filled as each provider
         call completes, so a pass that fails part-way still leaves the evidence of what it did."""
         name = entry['podName']
-        record.update(accountId=None, podIds=None, listBefore=[], deletes=[], gets=[], listAfter=[],
-                      remainingInList=None)
+        record.update(accountId=None, podIds=None, listBefore=[], queuedBefore=[], queuedCancels=[],
+                      deletes=[], gets=[], listAfter=[], queuedAfter=[], remainingInList=None,
+                      remainingQueued=None)
         try:
             if key_fingerprint(self.api._key()) != entry['keyFingerprint']:
                 raise Hard('this API key is not the one the launch was reserved with (fingerprint '
@@ -502,9 +544,18 @@ class Controller:
             if account != entry['accountId']:
                 raise Hard(f'this key belongs to RunPod account {account}, but the launch was reserved in '
                            f'{entry["accountId"]}; its listing and 404s say nothing about that pod')
+            # Queued creates first: a QUEUED one with this name is cancelled so it can never become
+            # a pod, and a DEPLOYED one names the pod it made, which is then a target like any other.
+            queued = [q for q in self.api.list_queued_pods(record['queuedBefore']) if q['name'] == name]
+            for q in queued:
+                if q['podId']:
+                    known.add(q['podId'])
+            for q in queued:
+                if q['status'] == 'QUEUED':
+                    record['queuedCancels'].append(self.api.cancel_queued_pod(q['id']))
             pods = self.api.list_pods(record['listBefore'])
             for pod in pods:
-                if pod['name'] == name and pod['id']:
+                if pod['name'] == name:
                     known.add(pod['id'])
             record['podIds'] = sorted(known)
             for pod_id in sorted(known):
@@ -515,12 +566,21 @@ class Controller:
                 record['gets'].append(evidence)
                 all_gone = all_gone and gone
             pods_after = self.api.list_pods(record['listAfter'])
+            queued_after = self.api.list_queued_pods(record['queuedAfter'])
         except (Transient, Hard) as error:
             record['failedCall'] = getattr(error, 'evidence', None)
             raise
         remaining = record['remainingInList'] = sorted(
             {p['id'] for p in pods_after if p['id'] in known or p['name'] == name})
-        return all_gone and not remaining
+        # Still queued (the cancel has not taken), or deployed into a pod this pass did not target:
+        # either can become or be a billing pod, so the pass is not verified.
+        pending = record['remainingQueued'] = sorted(
+            q['id'] for q in queued_after if q['name'] == name
+            and (q['status'] == 'QUEUED' or (q['podId'] and q['podId'] not in known)))
+        for q in queued_after:
+            if q['name'] == name and q['podId']:
+                known.add(q['podId'])
+        return all_gone and not remaining and not pending
 
     def resolve(self, launch_id, reason):
         """Delete every pod this entry owns (its id and exact-name matches) and verify.
@@ -556,9 +616,28 @@ class Controller:
                 if attempt + 1 < self.max_attempts:
                     self.sleep(min(BACKOFF_BASE * 2 ** attempt, BACKOFF_CAP))
             now = self.clock()
+            cleanup = {'reason': reason, 'startedAt': started, 'attempts': attempts, 'errors': errors,
+                       'lastAttempt': record, 'verified': verified,
+                       # The controller that made these provider calls, which may differ from the
+                       # one that reserved the launch (recorded at reserve time).
+                       'controllerSha256': controller_sha256(),
+                       'controllerMatchesReserve': controller_sha256() == entry.get('controllerSha256'),
+                       'verifiedAt': now if verified else None,
+                       'verifiedAtIso': iso(now) if verified else None}
             with self.ledger.lock():
                 current = self.ledger.load(launch_id)
-                if current.get('generation', 0) != seen and not settled(current):
+                if current.get('generation', 0) != seen and settled(current):
+                    # Another cleanup settled the entry while these calls ran. Its result is newer
+                    # and final: keep it, and keep this pass's receipt in the history only.
+                    current.setdefault('cleanupHistory', []).append(cleanup)
+                    event(current, now, 'cleanup-superseded', previousGeneration=seen,
+                          currentGeneration=current.get('generation', 0), state=current['state'],
+                          verified=verified, attempts=attempts)
+                    self.ledger.save(current)
+                    self.say(f'{launch_id} already {current["state"]} by a concurrent cleanup; '
+                             'this pass is kept as a superseded receipt')
+                    return 0
+                if current.get('generation', 0) != seen:
                     # attach or another cleanup saved the entry while these API calls ran (a new pod
                     # id, newly discovered pods, a new state): this result may not cover them.
                     # Record it, then clean up again from the current entry.
@@ -574,14 +653,6 @@ class Controller:
                     state = 'deleted' if known else 'absent'
                 else:
                     state = 'cleanup-unverified'
-                cleanup = {'reason': reason, 'startedAt': started, 'attempts': attempts, 'errors': errors,
-                           'lastAttempt': record, 'verified': verified,
-                           # The controller that made these provider calls, which may differ from the
-                           # one that reserved the launch (recorded at reserve time).
-                           'controllerSha256': controller_sha256(),
-                           'controllerMatchesReserve': controller_sha256() == entry.get('controllerSha256'),
-                           'verifiedAt': now if verified else None,
-                           'verifiedAtIso': iso(now) if verified else None}
                 # Every receipt is kept; `cleanup` only points at the latest one.
                 entry.setdefault('cleanupHistory', []).append(cleanup)
                 if settled(entry) and not verified:

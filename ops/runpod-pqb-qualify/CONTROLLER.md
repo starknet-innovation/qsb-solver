@@ -8,7 +8,7 @@ still needs its own go-ahead under the [sm89 plan](../../docs/pqb/sm89-rtx4090-r
 and `AGENTS.md`.
 
 Stdlib Python only. API: RunPod REST v2 (`https://api.runpod.io/v2`, `GET /pods`,
-`GET /pods/{id}`, `DELETE /pods/{id}`), checked against docs.runpod.io on 2026-12-02; see the
+`GET /pods/{id}`, `DELETE /pods/{id}`, `GET /queued-pods`, `DELETE /queued-pods/{id}`), checked against docs.runpod.io on 2026-12-02; see the
 comment at the top of `controller.py`.
 
 ## Ledger and secrets
@@ -32,16 +32,26 @@ comment at the top of `controller.py`.
   key would see an empty listing and 404s, which must not read as a verified deletion; RunPod
   names no team for a key, and `/v2/account` names the owner, so the key itself is the binding.
   Use the same key from `reserve` to the last `reconcile`.
-- **Name ownership.** `reserve` lists the account's pods and refuses a name that already exists,
-  so name matching during cleanup can only find pods created for this launch.
+- **Name ownership.** `reserve` lists the account's pods and queued creates and refuses a name
+  that already exists in either, so name matching during cleanup can only find pods created for
+  this launch.
 - **Strict listings.** A listing page without a `pagination` object and a Boolean `hasNextPage`
-  is malformed, never a complete last page.
+  is malformed, never a complete last page. So is a page with any record that lacks a non-empty
+  string `id` and a string `name` (and, for a queued create, a known `status`, with a `podId`
+  when it is `DEPLOYED`): such a record could be this launch's pod, so it is never skipped.
+- **Queued creates.** A create may be queued instead of placed. Cleanup lists every queued
+  create (all statuses) before the pods: one with the reserved name that is still `QUEUED` is
+  cancelled (`DELETE /queued-pods/{id}`), and the pod a `DEPLOYED` one names (`podId`) becomes a
+  target even if that pod carries another name. A later listing must show no `QUEUED` create
+  with the name and no deployed pod this pass did not target, or the pass is unverified.
 - **Receipts are kept.** Every cleanup pass is appended to `cleanupHistory`; `cleanup` is the
   latest. A failed attempt's evidence survives a later successful one.
 - **Concurrent changes.** Every ledger save bumps the entry's `generation`. If it changes while
   cleanup is calling the API (an `attach`, or another cleanup recording newly found pods), the
   result is not committed: `cleanup-restarted` is recorded and cleanup runs again from the
-  current entry.
+  current entry. If another cleanup has already *settled* the entry (deleted, or absent after the
+  deadline), its newer result is kept: this pass's receipt is only appended to
+  `cleanupHistory`, with a `cleanup-superseded` event.
 
 ## Sequence
 
@@ -86,10 +96,13 @@ its exact recorded name, so it still deletes a pod whose `attach` never happened
 | `delete` | Cleans up now. |
 | `reconcile` | Cleans up every open entry (or `--launch-id`). |
 
-Cleanup, for one entry: list every page of pods; the targets are the recorded pod id plus any pod
-whose name **exactly** equals the recorded pod name (both fixed before launch, so no other pod
-in the account is ever touched). `DELETE` each target (204 or 404 accepted), then a fresh `GET`
-must return 404 for each and a second complete listing must contain neither the ids nor the name.
+Cleanup, for one entry: list every page of queued creates and cancel any still-`QUEUED` one whose
+name **exactly** equals the recorded pod name; then list every page of pods. The targets are the
+recorded pod id, any pod with exactly that name, and any pod a `DEPLOYED` queued create with that
+name produced (all fixed by the name chosen before launch, so no other pod in the account is ever
+touched). `DELETE` each target (204 or 404 accepted), then a fresh `GET` must return 404 for each,
+a second complete pod listing must contain neither the ids nor the name, and a second queued
+listing must show nothing with that name still queued or deployed into an untargeted pod.
 Network errors, timeouts, 429 and 5xx are retried with backoff (5, 10, 20, 40, then 60 s;
 `--max-attempts`, default 10, about 6 minutes in all); 401/403/409 or a malformed listing stops
 at once. The outcome is `deleted` (verified, with the last attempt's raw status codes and
@@ -114,7 +127,7 @@ State this plainly in every receipt: the controller is a process on the operator
 - **Unverified cleanup is not cleanup.** After `CLEANUP UNVERIFIED`, delete the pod in the RunPod
   console or MCP and run `reconcile` until it exits 0.
 - **Uncertain creates.** A pod created under a different name than the one reserved cannot be
-  found. `absent` means no pod by that id or name existed at that check. An `absent` found before
+  found (unless a queued create with the reserved name records it). `absent` means no pod by that id or name existed at that check. An `absent` found before
   the deadline is not final: a create still in flight can appear later, so `reconcile`, `delete`
   and `watch` recheck it, and it keeps its reservation. It settles only when a check at or after
   the deadline still finds nothing.
