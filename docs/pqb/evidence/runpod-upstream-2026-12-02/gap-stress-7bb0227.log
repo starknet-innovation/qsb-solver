@@ -1,0 +1,14 @@
+sources: grind_head_7bb0227.cu grind_head_7bb0227_gap20.cu grind_6ad5b68.cu
+('grind21', 'v1_round0') {'ranges': 239, 'subsets': 10096, 'ok': 239, 'hits_ref': 121429, 'hits_got': 121429, 'n3blk': 5348, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 239, 'maxblk': 3, 'mingap': 21, 'multibatch': 2, 'tag o+20,41,62': 12, 'tag o,21,42,63': 5, 'tag o+1,22,43': 7}
+('grind21', 'v1_round1') {'ranges': 207, 'subsets': 7691, 'ok': 207, 'hits_ref': 30714, 'hits_got': 30714, 'n3blk': 4474, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 207, 'maxblk': 3, 'mingap': 21, 'multibatch': 1, 'tag o+20,41,62': 11, 'tag o,21,42,63': 6, 'tag o+1,22,43': 5}
+('grind21', 'old_round0') {'ranges': 27, 'subsets': 2533, 'ok': 27, 'hits_ref': 30356, 'hits_got': 30356, 'n3blk': 2029, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 27, 'maxblk': 3, 'mingap': 22, 'multibatch': 1}
+('unchanged', 'old_round0') {'ranges': 6, 'subsets': 621, 'ok': 6, 'hits_ref': 7343, 'hits_got': 7343, 'n3blk': 485, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 6, 'maxblk': 3, 'mingap': 22, 'multibatch': 0}
+('grind21', 'old_round1') {'ranges': 28, 'subsets': 2552, 'ok': 28, 'hits_ref': 10258, 'hits_got': 10258, 'n3blk': 508, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 28, 'maxblk': 3, 'mingap': 22, 'multibatch': 1}
+('unchanged', 'old_round1') {'ranges': 6, 'subsets': 577, 'ok': 6, 'hits_ref': 2376, 'hits_got': 2376, 'n3blk': 242, 'n4blk': 0, 'bad_subsets': 0, 'bad_eq_four_ranges': 6, 'maxblk': 3, 'mingap': 22, 'multibatch': 0}
+('grind20', 'gap20_round0') {'ranges': 113, 'subsets': 6487, 'ok': 107, 'hits_ref': 77876, 'hits_got': 77831, 'n3blk': 4038, 'n4blk': 120, 'bad_subsets': 120, 'bad_eq_four_ranges': 113, 'maxblk': 4, 'mingap': 20, 'multibatch': 2, 'MISMATCH': 6}
+('unchanged', 'v1_round0') {'ranges': 1, 'subsets': 102, 'exit4': 1}
+('grind21', 'gap20_round0') {'ranges': 1, 'subsets': 102, 'exit4': 1}
+NOTE unchanged v1_round0 refuse 0 1 {'status': 'exit4', 'err': ['slots too close'], 'nsub': 102, 'n4': None, 'bad': None}
+NOTE grind21 gap20_round0 refuse 0 1 {'status': 'exit4', 'err': ['slots too close'], 'nsub': 102, 'n4': None, 'bad': None}
+elapsed 83.6s
+env SRC21=grind_head_7bb0227.cu SRC20=grind_head_7bb0227_gap20.cu  $P -I  $R   823.75s user 22.34s system 1011% cpu 1:23.66 total
