@@ -121,7 +121,8 @@ differently:
   require 22. They refuse every current-v1 round problem
   with `slots too close` (exit 4), and reproduced that refusal on CPU emulation on 2 December.
   This fails closed.
-- **v0.2.0 (`codex/pqb-82c7cba` at `7bb0227`, the base of this record, tag `pqb-aws-sm86-v0.2.0`):** the kernel and request parser already
+- **v0.2.0 (tag `pqb-aws-sm86-v0.2.0` at `80d306e`; `codex/pqb-82c7cba` at `7bb0227`, the base of
+  this record, has the same kernel bytes):** the kernel and request parser already
   accept 21. On 18 November this was qualified by:
   - CPU emulation against the independent reference (`round0-gap21` fixture, commit `3e35f63`);
   - the 21-byte case among the 14 native A10G cases run before each full unit
