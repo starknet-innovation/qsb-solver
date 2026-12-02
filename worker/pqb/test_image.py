@@ -2,8 +2,9 @@
 
     python3 worker/pqb/test_image.py IMAGE
 
-They show the image is bound to its files and refuses bad requests, and that the compiled grinder
-fails without a GPU instead of crediting a range. They do not show it computes anything correctly.
+They show the image is bound to its files and refuses bad requests, that the architecture guard
+refuses without a GPU or on a mismatched one before starting the grinder, and that the compiled
+grinder fails without a GPU instead of crediting a range. They do not show it computes anything correctly.
 """
 import json
 import subprocess
@@ -67,7 +68,25 @@ for bad in (dict(req, kernelCommit='0' * 40), dict(req, seed='00'), dict(req, se
         raise SystemExit('accepted a bad request')
     except ValueError:
         pass
-out = h.handler({'input': req})            # no GPU here: the real binary must fail, uncredited
+# Architecture guard: the binding names the receipt's architecture, and with no GPU visible here the
+# installed nvidia-smi query must refuse the request before the grinder is started.
+assert b['cudaArchitecture'] in ('86', '89') and receipt['cudaArchitecture'] == b['cudaArchitecture'], b
+native = b['cudaArchitecture'][0] + '.' + b['cudaArchitecture'][1] + '\n'
+other = {'86': '8.9\n', '89': '8.6\n'}[b['cudaArchitecture']]
+started, real_popen = [], h.subprocess.Popen
+def recorded(command, *args, **kwargs):     # subprocess.run (the nvidia-smi query) also uses Popen
+    started.append(command[0])
+    return real_popen(command, *args, **kwargs)
+with patch.object(h.subprocess, 'Popen', recorded):
+    for query in (None, lambda: other, lambda: native + other, lambda: ''):
+        try:
+            h.handler({'input': req}, gpu_query=query)
+            raise SystemExit('architecture guard accepted')
+        except h.ArchitectureRefused:
+            pass
+assert started == ['nvidia-smi'] and not any(c.endswith('grind') for c in started), started
+# Past the guard (simulated matching GPU), the real binary must still fail without a GPU, uncredited.
+out = h.handler({'input': req}, gpu_query=lambda: native)
 assert out['status'] == 'failed' and out['checkpoint'] != 'range-complete' and out['candidates'] == [], out
 # Exercise the installed parser fix with simulated grinder output, keeping the real
 # installed binding, request validation and full assigned unit. This is not native work.
@@ -83,9 +102,11 @@ for duplicate in (True,False):
         stdout.write((line if duplicate else '')+('@batch {}\n'*220000)+line)
         return SimpleNamespace(wait=lambda timeout:0,returncode=0)
     with patch.object(h.subprocess,'Popen',simulated):
-        parsed=h.handler({'input':req})
+        parsed=h.handler({'input':req},gpu_query=lambda:native)
     assert parsed['status']==('failed' if duplicate else 'completed'),parsed
 print(json.dumps({'solverCommit': b['solverCommit'], 'binarySha256': receipt['binarySha256'],
+                  'cudaArchitecture': b['cudaArchitecture'],
+                  'architectureGuard': 'refused without a GPU and on a mismatch; grinder not started',
                   'installedWholeLogParserRegression':'passed; simulated grinder, >2 MiB log'}))
 '''
 

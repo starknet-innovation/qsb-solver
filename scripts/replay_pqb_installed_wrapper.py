@@ -2,6 +2,7 @@
 import copy
 import gzip
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -30,7 +31,11 @@ def main():
                 raise ValueError('Installed wrapper changed the public problem')
             Path(cwd,'hits.txt').write_text(hits);stdout.write(log)
             return SimpleNamespace(wait=lambda timeout:0,returncode=0)
-        with patch.object(worker.subprocess,'Popen',simulated):response=worker.handler(request)
+        guard={}
+        if 'gpu_query' in inspect.signature(worker.handler).parameters:
+            # Images with the architecture guard: the replay has no GPU, so report the binding's own one.
+            arch=binding['cudaArchitecture'];guard['gpu_query']=lambda:arch[0]+'.'+arch[1:]+'\n'
+        with patch.object(worker.subprocess,'Popen',simulated):response=worker.handler(request,**guard)
         if len(calls)!=1 or calls[0][0]!='/opt/qsb-pqb/grind':raise ValueError('Unexpected installed invocation')
         expected=copy.deepcopy(old);expected['kernelCommit']=expected_source
         compared=copy.deepcopy(response)

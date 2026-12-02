@@ -1,7 +1,11 @@
-"""Matched ranked subrange timings in the candidate runtime on one A10G.
+"""Matched ranked subrange timings in the candidate runtime on one native GPU.
 
 Run after full-unit qualification. The baseline executable must be extracted from
 the previous enrolled OCI image. These smaller ranges exercise common inputs.
+
+usage: compare_ranked.py GATE BASELINE RESULT DEADLINE [BASELINE_SHA256 CUDA_ARCH]
+The optional pair defaults to the v0.1.0 baseline and sm86 (A10G), as qualified on
+18 November. Both are given by the caller, never read from the binaries.
 """
 import json
 from math import comb
@@ -10,10 +14,11 @@ import sys
 import time
 
 import run_measure as measure
-from run_full_unit import verify_candidate, write_json
+from run_full_unit import NATIVE_DEVICES, cuda_architecture, verify_candidate, write_json
 
 
 BASELINE_SHA = '0e811c59de2d36f66142a6f65393c55a64e0e37c7eb40df4251f86b713ef3d82'
+ARGUMENTS = ('gate', 'baseline', 'result', 'deadline', 'baseline_sha256', 'cuda_arch')
 
 
 def workload(stage, pair):
@@ -30,12 +35,16 @@ def workload(stage, pair):
     return args + ['--der-filter', 1], unit
 
 
-def compare(gate, baseline, result, deadline):
+def compare(gate, baseline, result, deadline, baseline_sha256=BASELINE_SHA, cuda_arch='86'):
+    device = NATIVE_DEVICES[cuda_architecture(cuda_arch)]
+    if not (isinstance(baseline_sha256, str) and len(baseline_sha256) == 64
+            and all(c in '0123456789abcdef' for c in baseline_sha256)):
+        raise ValueError('Unexpected baseline identity')
     import reference  # mounted independent public CPU implementation
     installed = Path('/opt/qsb-pqb')
     candidate = installed / 'grind'
     binding = json.loads((gate / 'binding.json').read_text())
-    if measure.sha256(baseline) != BASELINE_SHA or measure.sha256(candidate) != binding['files']['grind']:
+    if measure.sha256(baseline) != baseline_sha256 or measure.sha256(candidate) != binding['files']['grind']:
         raise ValueError('Unexpected matched binary identity')
     result.mkdir()
     for stage in ('pin', 'round0', 'round1'):
@@ -73,7 +82,7 @@ def compare(gate, baseline, result, deadline):
                         or report['hits'] != len(hits) or len(set(hits)) != len(hits)
                         or any(report[k] != v for k, v in measure.report_identity(args).items())
                         or not measure.gate_consistent(report['gate_hits'], z, stage)
-                        or 'A10G' not in events['setup']['device']):
+                        or device not in events['setup']['device']):
                     raise ValueError('Matched sample failed range, output or device checks')
                 for hit in hits:
                     verify_candidate(reference, prob, 'pinning' if stage == 'pin' else stage, unit, hit)
@@ -89,4 +98,6 @@ def compare(gate, baseline, result, deadline):
 if __name__ == '__main__':
     gate, baseline, result = map(Path, sys.argv[1:4])
     sys.path.insert(0, str(gate))
-    compare(gate, baseline, result, int(sys.argv[4]))
+    if len(sys.argv) not in (5, 7):
+        raise SystemExit(__doc__)
+    compare(gate, baseline, result, int(sys.argv[4]), *sys.argv[5:7])

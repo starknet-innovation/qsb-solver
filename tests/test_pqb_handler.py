@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -112,6 +113,10 @@ class HandlerOnEmulationTest(unittest.TestCase):
             shutil.copy(ROOT / 'worker/pqb' / name, self.root / name)
         self.bind()
         self.saved = handler.work_range
+        # No GPU here: a test-only fake nvidia-smi answer matching the binding's sm_86.
+        gpu = patch.object(handler, 'gpu_compute_capabilities', return_value='8.6\n')
+        gpu.start()
+        self.addCleanup(gpu.stop)
 
     def tearDown(self):
         handler.work_range = self.saved
@@ -120,7 +125,8 @@ class HandlerOnEmulationTest(unittest.TestCase):
     def bind(self):
         files = {n: hashlib.sha256((self.root / n).read_bytes()).hexdigest() for n in handler.REQUIRED}
         (self.root / 'binding.json').write_text(json.dumps(
-            {'format': 'qsb-pqb-candidate-v1', 'status': 'HOLD', 'solverCommit': COMMIT, 'files': files}))
+            {'format': 'qsb-pqb-candidate-v1', 'status': 'HOLD', 'solverCommit': COMMIT,
+             'cudaArchitecture': '86', 'files': files}))
 
     def small_unit(self, unit):
         handler.work_range = lambda stage, attempt: (self.saved(stage, attempt), unit)[1]

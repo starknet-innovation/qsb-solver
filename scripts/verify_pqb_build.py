@@ -3,7 +3,7 @@ import argparse,hashlib,json,pathlib,subprocess,sys
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 from pqb_oci import inspect
-from pqb_descriptor import PQB_GENERATOR_COMMIT,source,contract_hash,sha
+from pqb_descriptor import PQB_GENERATOR_COMMIT,source,contract_hash,sha,cuda_architecture,expected_flags
 from pqb_import import verify_runtime
 WORKFLOW='starknet-innovation/qsb-solver/.github/workflows/pqb-qualify.yml'
 
@@ -27,8 +27,20 @@ def verify_policy(entries,commit,ref,run_id):
         if not certificate.get('runInvocationURI','').startswith(invocation):
             raise ValueError('Verified workflow run differs')
 
-def verify(artifact,out,commit,ref,run_id):
+def check_binding(binding,commit,cuda_arch='86'):
+    # cuda_arch is the caller's explicit expectation, never the installed binding's own claim.
+    if binding['solverCommit']!=commit or binding['status']!='HOLD' or binding['cudaArchitecture']!=cuda_architecture(cuda_arch):
+        raise ValueError('Installed binding differs')
+
+
+def check_flags(receipt,cuda_arch='86'):
+    if receipt['flags']!=expected_flags(cuda_arch):
+        raise ValueError('Compiler flags differ')
+
+
+def verify(artifact,out,commit,ref,run_id,cuda_arch='86'):
     COMMIT,REF=commit,ref
+    cuda_arch=cuda_architecture(cuda_arch)
     if not ref.startswith('refs/heads/codex/pqb-qualify-'):
         raise ValueError('Expected the dedicated qualification workflow source ref')
     source(COMMIT,'worker/pqb/Dockerfile')
@@ -77,14 +89,12 @@ def verify(artifact,out,commit,ref,run_id):
     binding=json.loads((artifact/'binding.json').read_bytes())
     receipt=json.loads((artifact/'build-receipt.json').read_bytes())
     lock_raw=source(COMMIT,'research/pqb-ranked/source-lock.json');lock=json.loads(lock_raw)
-    if binding['solverCommit']!=COMMIT or binding['status']!='HOLD' or binding['cudaArchitecture']!='86':
-        raise ValueError('Installed binding differs')
+    check_binding(binding,COMMIT,cuda_arch)
     for name in ['pqb_handler.py','pqb_ranges.py']:
         if sha(source(COMMIT,'worker/pqb/'+name))!=binding['files'][name]:raise ValueError('Installed Python/source mismatch')
     if receipt['binarySha256']!=binding['files']['grind'] or receipt['sourceLock']!=lock or receipt['sourceLockSha256']!=sha(lock_raw):
         raise ValueError('Build receipt/source lock differs')
-    if receipt['flags']!=['-O3','-std=c++17','-arch=sm_86','-I','/src/vendor/pqb/grinder']:
-        raise ValueError('Compiler flags differ')
+    check_flags(receipt,cuda_arch)
     for name,digest in lock['sources'].items():
         if sha(source(COMMIT,name))!=digest:raise ValueError('Actual source differs from lock')
     if sha(source(COMMIT,'vendor/pqb/'+lock['upstream']['adaptedFrom']))!=lock['upstream']['adaptedFromSha256']:
@@ -116,5 +126,7 @@ if __name__=='__main__':
     parser.add_argument('artifact',type=pathlib.Path);parser.add_argument('output',type=pathlib.Path)
     parser.add_argument('--source-commit',required=True);parser.add_argument('--source-ref',required=True)
     parser.add_argument('--run-id',type=int,required=True)
+    parser.add_argument('--cuda-arch',choices=('86','89'),default='86',
+                        help='architecture the artifact must have been built for (default: 86)')
     args=parser.parse_args()
-    verify(args.artifact,args.output,args.source_commit,args.source_ref,args.run_id)
+    verify(args.artifact,args.output,args.source_commit,args.source_ref,args.run_id,args.cuda_arch)

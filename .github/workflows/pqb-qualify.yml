@@ -2,6 +2,14 @@ name: Build attested PQB qualification artifact
 on:
   push:
     branches: ['codex/pqb-qualify-*']
+  # Manual runs may select sm89 (RTX 4090). Push runs have no inputs and stay sm86.
+  workflow_dispatch:
+    inputs:
+      cuda_arch:
+        description: CUDA architecture to build and bind
+        type: choice
+        options: ['86', '89']
+        default: '86'
 permissions:
   contents: read
 jobs:
@@ -12,7 +20,14 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      CUDA_ARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.cuda_arch || '86' }}
     steps:
+      - name: Check the requested architecture and qualification ref
+        run: |
+          case "$CUDA_ARCH" in 86|89) ;; *) echo "CUDA_ARCH must be 86 or 89" >&2; exit 1 ;; esac
+          # verify_pqb_build.py only accepts builds signed from the dedicated qualification refs.
+          case "$GITHUB_REF" in refs/heads/codex/pqb-qualify-*) ;; *) echo "Run from a codex/pqb-qualify-* branch" >&2; exit 1 ;; esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
@@ -31,7 +46,7 @@ jobs:
         id: identity
         run: |
           docker buildx build --platform linux/amd64 --file worker/pqb/Dockerfile --target aws \
-            --build-arg CUDA_ARCH=86 --build-arg SOLVER_COMMIT="$GITHUB_SHA" \
+            --build-arg CUDA_ARCH="$CUDA_ARCH" --build-arg SOLVER_COMMIT="$GITHUB_SHA" \
             --provenance=mode=max --metadata-file pqb-qualified/buildx-metadata.json \
             --output type=oci,dest=pqb-qualified/image.oci.tar .
           python3 scripts/pqb_oci.py pqb-qualified/image.oci.tar pqb-qualified
@@ -86,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:
-          name: pqb-qualified-sm86
+          name: pqb-qualified-sm${{ env.CUDA_ARCH }}
           path: pqb-qualified/
           compression-level: 0
           retention-days: 30
