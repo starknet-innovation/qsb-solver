@@ -1,0 +1,9 @@
+{
+ "archive": "REHEARSAL/collected-big.tar.gz",
+ "archiveSha256": "5ec87648659017f2a841c0fcd8bb8efd7e5642512d228742bb6fa5dd23a4c416",
+ "archiveBytes": 5001970,
+ "files": 2,
+ "resultStatus": null,
+ "failedSteps": null,
+ "notRun": null
+}
