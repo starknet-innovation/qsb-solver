@@ -480,11 +480,15 @@ class PlanTest(unittest.TestCase):
                            fetcher=fake_fetcher(text, self.read))
             spec = importlib.util.spec_from_file_location('qi', out / 'inputs/gate/qualify_image.py')
             sys.path.insert(0, str(out / 'inputs/gate'))
+            # Importing from the gate must not write __pycache__ into it (the runner's children run
+            # with PYTHONDONTWRITEBYTECODE=1); otherwise the inventory check sees unlisted files.
+            bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
             try:
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 module.verify_gate((out / 'inputs/gate').resolve())
             finally:
+                sys.dont_write_bytecode = bytecode
                 sys.path.remove(str(out / 'inputs/gate'))
 
     def test_plan_rejects_unsafe_paths_and_stale_gate_sums(self):
