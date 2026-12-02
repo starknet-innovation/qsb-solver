@@ -20,6 +20,8 @@ its path in the fetched tree and its SHA-256 at commit A:
                          mirrors scripts/check_pqb_final.reviewed_gate), plus gate/SHA256SUMS
     inputs/comparison/   compare_ranked.py
     tools/               run_in_pod.py, export_chunks.py, fetch_inputs.py
+    inputs/baseline/grind  optional (--baseline): the v0.2.0 grind, extracted by extract_baseline.py
+                         and committed at A; refused unless its SHA-256 is the pinned v0.2.0 hash
 
 fetch_inputs.py fetches exactly these bytes into the pod; run_in_pod.py refuses unless its own file
 and every input equal the plan. Python stdlib plus the local git CLI; no network.
@@ -51,6 +53,10 @@ TOOLS = {
     'tools/fetch_inputs.py': 'ops/runpod-pqb-qualify/fetch_inputs.py',
 }
 RESERVED = ('plan.json', 'fetch-receipt.json')      # written by fetch_inputs.py itself
+BASELINE = 'inputs/baseline/grind'
+# The v0.2.0 sm86 grind: qualification.json grinderSha256 in
+# docs/pqb/evidence/adoption-2026-11-18/. Must equal extract_baseline.V020['sha256'] (tested).
+V020_GRIND_SHA256 = 'c41083a84dd82e9b93778bbc77e6e2c133dd90a0e1327dad239ac14d2b254e07'
 COMMIT = re.compile(r'[0-9a-f]{40}')
 
 
@@ -105,14 +111,24 @@ def gate_sums(read, binding, oci_identity):
                    for name, source in gate_entries(read, binding, oci_identity))
 
 
-def build_plan(commit, binding, oci_identity, gate_sums_path, read):
-    """The fetch plan text (canonical JSON). read(repo_path) returns the bytes at commit."""
+def build_plan(commit, binding, oci_identity, gate_sums_path, read, baseline=None,
+               baseline_sha256=V020_GRIND_SHA256):
+    """The fetch plan text (canonical JSON). read(repo_path) returns the bytes at commit.
+
+    baseline, if given, is the repository path of the committed baseline grind; it is listed as
+    inputs/baseline/grind and refused unless its bytes at commit hash to baseline_sha256."""
     if not COMMIT.fullmatch(commit):
         raise ValueError('commit must be 40 lowercase hex characters')
     entries = [('inputs/gate/' + name, source) for name, source in gate_entries(read, binding, oci_identity)]
     entries.append(('inputs/gate/SHA256SUMS', safe_path(gate_sums_path, 'gate sums path')))
     entries.append(('inputs/comparison/compare_ranked.py', COMPARISON))
     entries.extend(TOOLS.items())
+    if baseline is not None:
+        found = sha256_bytes(read(safe_path(baseline, 'baseline path')))
+        if found != baseline_sha256:
+            raise ValueError('baseline %s at %s has SHA-256 %s, not the pinned %s'
+                             % (baseline, commit, found, baseline_sha256))
+        entries.append((BASELINE, baseline))
     files = []
     for path, source in sorted(entries):
         safe_path(path)
@@ -145,11 +161,13 @@ def main(argv=None):
         sub.add_argument('out', type=Path, help='file to create (must not exist)')
     plan.add_argument('--commit', required=True, help='commit A, containing every listed file')
     plan.add_argument('--gate-sums', required=True, help='repository path of the committed gate SHA256SUMS')
+    plan.add_argument('--baseline', help='repository path of the committed v0.2.0 grind (listed as %s)' % BASELINE)
     args = parser.parse_args(argv)
     if args.mode == 'gate-sums':
         write_new(args.out, gate_sums(tree_reader(args.repo), args.binding, args.oci_identity))
         return 0
-    text = build_plan(args.commit, args.binding, args.oci_identity, args.gate_sums, git_reader(args.repo, args.commit))
+    text = build_plan(args.commit, args.binding, args.oci_identity, args.gate_sums, git_reader(args.repo, args.commit),
+                      baseline=args.baseline)
     write_new(args.out, text)
     print('plan-sha256 ' + sha256_bytes(text.encode()), file=sys.stderr)
     return 0
