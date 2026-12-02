@@ -127,6 +127,30 @@ given in the current session. Do not silently change app defaults, overwrite old
 descriptors, merge a draft, activate mainnet or broadcast a transaction. Prepare
 the concrete evidence package before requesting any missing final approval.
 
+## Independent audit before pushing
+
+Before opening a PR or pushing any commit to a PR branch, run an independent audit
+of the complete change being pushed. The author's own review does not count.
+
+- Use a reviewer that did not write the change and is not anchored on the author's
+  conclusions: a fresh agent or session given the diff, the relevant files and this
+  document, not the author's summary or hypothesis.
+- Fetch first and audit the full diff against the remote base
+  (`git fetch && git diff origin/<base>...HEAD`); a stale local base ref audits
+  the wrong range. On later pushes, audit the full diff again and note which
+  commits are new since the last audit.
+- Check correctness, compliance with this document, `ranked-v2` and coverage
+  semantics, provenance and hash claims against actual bytes, overstated evidence
+  or performance claims, secrets or private data, and unrelated or accidental
+  changes.
+- Resolve or explicitly answer every finding before pushing. Re-audit after any
+  fix beyond wording or typo changes.
+- Record in the PR description or a PR comment who/what ran the audit, the commit
+  range it covered, its findings and their dispositions. Never claim an audit that
+  did not run.
+- An audit is not authorization to push; the authorization requirements above
+  and the user's instructions still apply.
+
 ## Cloud execution and reporting
 
 Follow `ops/aws-gpu-execution/README.md` and the current campaign constraints.
